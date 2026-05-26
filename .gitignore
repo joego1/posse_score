@@ -22,7 +22,9 @@ app/src/main/python/templates/
 # APK outputs (track only intentional release artifacts)
 *.apk
 !app-release.apk
-!posse_score.apk
+
+# Archived/previous APK builds — not part of source history
+old/
 
 # Python runtime cruft
 __pycache__/
