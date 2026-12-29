@@ -72,23 +72,9 @@ chaquopy {
     }
 }
 
-// Copy Python source files from posse_score before building
-task copyPythonSources(type: Copy) {
-    from "${rootProject.projectDir}/../posse_score"
-    into "src/main/python"
-    include "web_server.py"
-    include "posse_scoring_db.py"
-    include "posse_scoring_cmd.py"
-    include "posse_scoring_schema.sql"
-    include "send_match_results.py"
-    include "templates/*.html"
-}
-
-tasks.configureEach { task ->
-    if (task.name.contains('mergeDe') && task.name.contains('PythonSources')) {
-        task.dependsOn copyPythonSources
-    }
-}
+// Python sources live directly in src/main/python/ and are tracked in git.
+// (Removed the old copyPythonSources task that reached into ../posse_score/,
+//  which no longer exists and broke self-contained builds from this directory.)
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'

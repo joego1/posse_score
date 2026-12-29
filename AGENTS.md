@@ -1,27 +1,33 @@
 # AGENTS.md — posse_score_standalone
 
-## CRITICAL: Do NOT edit Python source files here directly!
+## Python sources are self-contained here (do NOT look for ../posse_score)
 
-The Gradle build copies Python files from the **canonical source** at `../posse_score/` into `app/src/main/python/` every build via the `copyPythonSources` task in `app/build.gradle`.
+The Python sources and templates under `app/src/main/python/` ARE the source of
+truth for this project and ARE tracked in git. The old `copyPythonSources` Gradle
+task — which copied them from a canonical `../posse_score/` directory at build
+time — has been REMOVED. That canonical directory no longer exists on this
+machine, so this project now builds fully self-contained from this directory.
 
-**Any edits to these files in `app/src/main/python/` will be overwritten on the next build.**
-
-### Files copied from `../posse_score/`:
-- `web_server.py`
-- `posse_scoring_db.py`
-- `posse_scoring_cmd.py`
-- `posse_scoring_schema.sql`
-- `templates/*.html`
-
-### Where to edit:
-- **Shared Python/templates**: Edit in `~/programs/sassAi/posse_score/` (the canonical source)
-- **Android Java code**: Edit in `app/src/main/java/` (local to this project)
-- **command.html**: Exists in BOTH `posse_score/templates/` AND `app/src/main/python/templates/`. The build copies from `posse_score/`, so edit there.
+### Edit these directly (no copying step):
+- `app/src/main/python/web_server.py`
+- `app/src/main/python/posse_scoring_db.py`
+- `app/src/main/python/posse_scoring_cmd.py`
+- `app/src/main/python/posse_scoring_schema.sql`
+- `app/src/main/python/send_match_results.py`
+- `app/src/main/python/templates/*.html`
+- Android Java code: `app/src/main/java/`
 
 ### Build commands:
-- Build APK: `./gradlew assembleDebug`
+- Build APK: `./gradlew assembleDebug`   (or `./build_apk.sh`)
 - Clean + build: `./gradlew clean assembleDebug`
-- APK location: `app/build/outputs/apk/debug/app-debug.apk`
+- Per-ABI APKs: `app/build/outputs/apk/debug/app-<abi>-debug.apk`
+- Universal APK (what `build_apk.sh` copies out): `app/build/outputs/apk/debug/app-universal-debug.apk`
+
+### Toolchain (h1)
+- Android SDK: `/home/joe/Android/Sdk` (wired via `sdk.dir` in `local.properties`)
+- JDK is pinned to 17 in `gradle.properties` via `org.gradle.java.home`. The
+  system default (`/usr/bin/java`) is Java 25, which Gradle 8.9 rejects — the
+  pin means `./gradlew` works with no `JAVA_HOME` export.
 
 ## Architecture
 - Android app using Chaquopy to run Python/Flask inside a WebView
@@ -30,5 +36,4 @@ The Gradle build copies Python files from the **canonical source** at `../posse_
 - Wake locks and wifi locks keep the server alive
 
 ## Code Style
-- Follow conventions from `~/programs/sassAi/AGENTS.md`
 - Python: camelCase functions, PascalCase classes, 4-space indent, no type hints
