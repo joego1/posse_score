@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% block title %}Sync Dashboard{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>📡 Sync Dashboard</h2>
+    
+    {% if not role %}
+    <p style="color: #ff9800;">⚠ Device role not set. Choose a role to get started.</p>
+    {% else %}
+    <p>Role: <strong style="color: #4CAF50;">{{ role|upper }}</strong>
+        {% if role == 'slave' %}
+        (Posse {{ state.current_posse }})
+        {% endif %}
+    </p>
+    {% endif %}
+</div>
+
+<!-- Role Setup -->
+<div class="card">
+    <h2>Device Role</h2>
+    <form method="post" action="{{ url_for('sync_set_role') }}">
+        <div style="display: flex; gap: 10px; margin-bottom: 10px;">
+            <button type="submit" name="role" value="master" class="btn {% if role == 'master' %}{% else %}secondary{% endif %}" style="flex:1;">
+                👑 Master
+            </button>
+            <button type="submit" name="role" value="slave" class="btn {% if role == 'slave' %}{% else %}secondary{% endif %}" style="flex:1;">
+                📋 Slave
+            </button>
+        </div>
+        {% if posses %}
+        <div style="margin-top: 10px;">
+            <label style="color: #888; font-size: 0.9em;">Assigned Posse:</label>
+            <select name="posse">
+                {% for p in posses %}
+                <option value="{{ p.number }}">Posse {{ p.number }} ({{ p.count }} shooters)</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
+    </form>
+</div>
+
+{% if role == 'master' %}
+<!-- MASTER VIEW -->
+<div class="card">
+    <h2>📤 Export Seed DB</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Export the match database (without scores) for slave tablets.
+        Send this file to each posse leader.
+    </p>
+    <a href="{{ url_for('sync_export_seed') }}" class="btn block">Export Seed Database</a>
+</div>
+
+<div class="card">
+    <h2>📥 Receive Slave Data</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Slave tablets upload their scored databases here after the match.
+    </p>
+    
+    <form method="post" action="{{ url_for('sync_upload') }}" enctype="multipart/form-data">
+        <input type="file" name="db_file" accept=".db" style="margin: 10px 0;">
+        <button type="submit" class="btn block">Upload Slave DB</button>
+    </form>
+    
+    {% if received %}
+    <h3 style="margin-top: 15px; color: #4CAF50;">Received Files:</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>File</th>
+                <th>Size</th>
+                <th>Time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in received %}
+            <tr>
+                <td>✅ {{ r.filename }}</td>
+                <td>{{ r.size_kb }} KB</td>
+                <td>{{ r.time }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888; margin-top: 10px;">No slave databases received yet.</p>
+    {% endif %}
+</div>
+
+{% if received %}
+<div class="card">
+    <h2>🔄 Review &amp; Merge</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Review incoming data, resolve conflicts, then merge into master.
+    </p>
+    <a href="{{ url_for('sync_review') }}" class="btn block" style="background: #4CAF50;">
+        Review {{ received|length }} Database{{ 's' if received|length > 1 }} →
+    </a>
+</div>
+{% endif %}
+
+{% elif role == 'slave' %}
+<!-- SLAVE VIEW -->
+<div class="card">
+    <h2>📥 Load Seed from Master</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Get the match database from the master tablet before scoring begins.
+    </p>
+
+    <h3 style="color: #4CAF50; margin: 12px 0 6px;">Option 1: Download over WiFi</h3>
+    <p style="color: #888; font-size: 0.85em;">
+        Both tablets must be on the same WiFi network. Enter the master's IP (shown on its QR code page).
+    </p>
+    <div style="display: flex; gap: 8px; align-items: center;">
+        <input type="text" id="master_ip" placeholder="Master IP (e.g. 192.168.1.100)" style="flex: 2;">
+        <input type="text" id="master_port" value="5000" style="flex: 0.7; text-align: center;">
+    </div>
+    <button id="fetch_seed_btn" class="btn block" style="margin-top: 8px; background: #4CAF50;" onclick="fetchSeedFromMaster()">
+        📡 Fetch Seed from Master
+    </button>
+    <p id="fetch_status" style="color: #888; font-size: 0.85em; margin-top: 6px; display: none;"></p>
+    <script>
+    (function() {
+        var savedIp = localStorage.getItem('master_ip');
+        var savedPort = localStorage.getItem('master_port');
+        if (savedIp) document.getElementById('master_ip').value = savedIp;
+        if (savedPort) document.getElementById('master_port').value = savedPort;
+    })();
+    function fetchSeedFromMaster() {
+        var ip = document.getElementById('master_ip').value.trim();
+        var port = document.getElementById('master_port').value.trim() || '5000';
+        if (!ip) { alert('Please enter the master IP address'); return; }
+        localStorage.setItem('master_ip', ip);
+        localStorage.setItem('master_port', port);
+        var btn = document.getElementById('fetch_seed_btn');
+        var status = document.getElementById('fetch_status');
+        btn.disabled = true;
+        btn.textContent = '⏳ Connecting to master...';
+        status.style.display = 'block';
+        status.style.color = '#888';
+        status.textContent = 'Downloading seed database from ' + ip + ':' + port + '...';
+        fetch('http://' + ip + ':' + port + '/sync/download_seed')
+            .then(function(resp) {
+                if (!resp.ok) throw new Error('Master returned error ' + resp.status);
+                status.textContent = 'Downloaded. Loading into local database...';
+                return resp.blob();
+            })
+            .then(function(blob) {
+                if (!blob.size) throw new Error('Received empty file from master');
+                status.textContent = 'Loading seed (' + Math.round(blob.size/1024) + ' KB)...';
+                var form = new FormData();
+                form.append('seed_file', blob, 'seed_from_master.db');
+                return fetch('{{ url_for("sync_load_seed") }}', {
+                    method: 'POST',
+                    body: form,
+                    headers: {'X-Requested-With': 'XMLHttpRequest'},
+                    redirect: 'manual'
+                });
+            })
+            .then(function(resp) { return resp.json(); })
+            .then(function(data) {
+                if (!data.ok) throw new Error(data.error || 'Load failed');
+                status.style.color = '#4CAF50';
+                status.style.fontSize = '1.1em';
+                status.innerHTML = '✅ Seed loaded!<br>Match: <strong>' + (data.match || 'unknown') + '</strong>' +
+                    '<br>Matches: ' + (data.match_count || '?') +
+                    ' | DB: ' + (data.db_size_kb || '?') + ' KB' +
+                    '<br>Path: ' + (data.db_path || '?');
+                btn.style.display = 'none';
+                var goBtn = document.createElement('a');
+                goBtn.href = '{{ url_for("index") }}';
+                goBtn.className = 'btn block';
+                goBtn.style.marginTop = '10px';
+                goBtn.style.background = '#4CAF50';
+                goBtn.textContent = '👉 Go to Match';
+                status.parentNode.insertBefore(goBtn, status.nextSibling);
+            })
+            .catch(function(err) {
+                status.style.color = '#f44336';
+                status.textContent = 'Error: ' + err.message;
+                btn.disabled = false;
+                btn.textContent = '📡 Fetch Seed from Master';
+            });
+    }
+    </script>
+
+    <h3 style="color: #ff9800; margin: 18px 0 6px;">Option 2: Load seed file</h3>
+    <p style="color: #888; font-size: 0.85em;">
+        If you received the seed .db file via Bluetooth, USB, or email.
+    </p>
+    <form method="post" action="{{ url_for('sync_load_seed') }}" enctype="multipart/form-data">
+        <input type="file" name="seed_file" accept=".db" style="margin: 6px 0;">
+        <button type="submit" class="btn block secondary" style="margin-top: 4px;">
+            📂 Load Seed File
+        </button>
+    </form>
+</div>
+
+<div class="card">
+    <h2>📤 Send Scores to Master</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        When scoring is complete, send your scored database to the master tablet.
+    </p>
+
+    <h3 style="color: #4CAF50; margin: 12px 0 6px;">Option 1: Upload over WiFi</h3>
+    <button id="upload_btn" class="btn block" style="background: #4CAF50;" onclick="uploadToMaster()">
+        📡 Send Scores to Master
+    </button>
+    <p id="upload_status" style="color: #888; font-size: 0.85em; margin-top: 6px; display: none;"></p>
+    <script>
+    function uploadToMaster() {
+        var ip = localStorage.getItem('master_ip');
+        var port = localStorage.getItem('master_port') || '5000';
+        if (!ip) {
+            alert('Master IP not set. Go back and fetch the seed first, or enter the master IP in the seed section above.');
+            return;
+        }
+        var btn = document.getElementById('upload_btn');
+        var status = document.getElementById('upload_status');
+        btn.disabled = true;
+        btn.textContent = '⏳ Preparing upload...';
+        status.style.display = 'block';
+        status.style.color = '#888';
+        status.textContent = 'Downloading local database...';
+        fetch('{{ url_for("sync_get_db") }}')
+            .then(function(resp) {
+                if (!resp.ok) throw new Error('Failed to get local DB: ' + resp.status);
+                return resp.blob();
+            })
+            .then(function(blob) {
+                status.textContent = 'Uploading to master at ' + ip + ':' + port + ' (' + Math.round(blob.size/1024) + ' KB)...';
+                var form = new FormData();
+                form.append('db_file', blob, 'posse_scores.db');
+                return fetch('http://' + ip + ':' + port + '/sync/upload', {
+                    method: 'POST',
+                    body: form,
+                    headers: {'X-Requested-With': 'XMLHttpRequest'}
+                });
+            })
+            .then(function(resp) { return resp.json(); })
+            .then(function(data) {
+                if (!data.ok) throw new Error(data.error || 'Upload failed');
+                status.style.color = '#4CAF50';
+                status.style.fontSize = '1.1em';
+                status.innerHTML = '✅ Scores sent to master!<br>Saved as: ' + data.filename + ' (' + data.size_kb + ' KB)';
+                btn.textContent = '✅ Sent!';
+            })
+            .catch(function(err) {
+                status.style.color = '#f44336';
+                status.textContent = 'Error: ' + err.message;
+                btn.disabled = false;
+                btn.textContent = '📡 Send Scores to Master';
+            });
+    }
+    </script>
+
+    <h3 style="color: #ff9800; margin: 18px 0 6px;">Option 2: Manual transfer</h3>
+    <a href="{{ url_for('sync_get_db') }}" class="btn block secondary">Download My Scored DB</a>
+    <p style="color: #888; font-size: 0.8em; margin-top: 5px;">
+        Send this file via Bluetooth, email, or USB.
+    </p>
+</div>
+
+{% endif %}
+
+<!-- QR Code for network access -->
+<div class="card">
+    <h2>📱 Network Access</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        {% if role == 'master' %}
+        Slave tablets can upload directly by visiting this device's address.
+        {% else %}
+        Scan to access the master tablet's sync page.
+        {% endif %}
+    </p>
+    <a href="{{ url_for('qrcode_page') }}" class="btn secondary block">Show QR Code</a>
+</div>
+{% endblock %}

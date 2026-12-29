@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Sync Review - {{ match.match_name }}{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>🔄 Sync Review: {{ match.match_name }}</h2>
+    <p style="color: #888;">Review incoming data before merging into master database.</p>
+</div>
+
+<form method="post" action="{{ url_for('sync_apply') }}">
+
+{% for report in reports %}
+<div class="card" style="border-left: 3px solid #00d9ff;">
+    <h2>📁 {{ report.filename }}</h2>
+    
+    <!-- Summary -->
+    <div style="display: flex; gap: 15px; flex-wrap: wrap; margin: 10px 0;">
+        <div style="text-align: center; padding: 8px; background: #1a1a2e; border-radius: 5px; flex: 1;">
+            <div style="font-size: 1.5em; color: #4CAF50;">{{ report.scores_added }}</div>
+            <div style="color: #888; font-size: 0.8em;">Scores Ready</div>
+        </div>
+        <div style="text-align: center; padding: 8px; background: #1a1a2e; border-radius: 5px; flex: 1;">
+            <div style="font-size: 1.5em; color: #ff9800;">{{ report.new_shooters|length }}</div>
+            <div style="color: #888; font-size: 0.8em;">Walk-ons</div>
+        </div>
+        <div style="text-align: center; padding: 8px; background: #1a1a2e; border-radius: 5px; flex: 1;">
+            <div style="font-size: 1.5em; color: {% if report.conflicts %}#e94560{% else %}#4CAF50{% endif %};">{{ report.conflicts|length }}</div>
+            <div style="color: #888; font-size: 0.8em;">Conflicts</div>
+        </div>
+    </div>
+
+    <!-- Walk-on Shooters -->
+    {% if report.new_shooters %}
+    <div style="margin-top: 15px;">
+        <h3 style="color: #ff9800;">🆕 Walk-on Shooters</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>Accept</th>
+                    <th>Alias</th>
+                    <th>Category</th>
+                    <th>Posse</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ns in report.new_shooters %}
+                <tr>
+                    <td>
+                        <input type="checkbox" name="accept_walkon" 
+                               value="{{ ns.alias }}|{{ ns.posse_number or 1 }}" 
+                               checked
+                               style="width: auto; transform: scale(1.3);">
+                    </td>
+                    <td>{{ ns.alias }}</td>
+                    <td>{{ ns.category or '-' }}</td>
+                    <td>{{ ns.posse_number or '?' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    <!-- Conflicts -->
+    {% if report.conflicts %}
+    <div style="margin-top: 15px;">
+        <h3 style="color: #e94560;">⚠️ Conflicts</h3>
+        <p style="color: #888; font-size: 0.85em;">
+            These shooter/stage combinations have different scores on master and slave.
+            Choose which to keep.
+        </p>
+        
+        {% for c in report.conflicts %}
+        <div style="background: #1a1a2e; padding: 12px; border-radius: 5px; margin: 8px 0; border-left: 3px solid #e94560;">
+            <div style="font-weight: bold; margin-bottom: 8px;">
+                {{ c.alias }} — Stage {{ c.stage_number }}
+            </div>
+            
+            <table style="font-size: 0.85em;">
+                <thead>
+                    <tr>
+                        <th>Source</th>
+                        <th>Raw</th>
+                        <th>M</th>
+                        <th>P</th>
+                        <th>B</th>
+                        <th>Total</th>
+                        <th>Keep</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td style="color: #00d9ff;">Master</td>
+                        <td>{% if c.master.is_sdq %}SDQ{% elif c.master.is_dnf %}DNF{% else %}{{ "%.2f"|format(c.master.raw_time) }}{% endif %}</td>
+                        <td>{{ c.master.misses }}</td>
+                        <td>{{ c.master.penalties }}</td>
+                        <td>{{ c.master.bonus }}</td>
+                        <td>{{ "%.2f"|format(c.master.stage_total) }}</td>
+                        <td>
+                            <input type="radio" name="conflict_{{ c.alias }}_{{ c.stage_number }}" 
+                                   value="master" checked
+                                   style="width: auto; transform: scale(1.3);">
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="color: #ff9800;">Slave</td>
+                        <td>{% if c.slave.is_sdq %}SDQ{% elif c.slave.is_dnf %}DNF{% else %}{{ "%.2f"|format(c.slave.raw_time) }}{% endif %}</td>
+                        <td>{{ c.slave.misses }}</td>
+                        <td>{{ c.slave.penalties }}</td>
+                        <td>{{ c.slave.bonus }}</td>
+                        <td>{{ "%.2f"|format(c.slave.stage_total) }}</td>
+                        <td>
+                            <input type="radio" name="conflict_{{ c.alias }}_{{ c.stage_number }}" 
+                                   value="slave"
+                                   style="width: auto; transform: scale(1.3);">
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Errors -->
+    {% if report.errors %}
+    <div style="margin-top: 15px;">
+        <h3 style="color: #f44;">Errors</h3>
+        {% for err in report.errors %}
+        <p style="color: #f44; font-size: 0.85em;">• {{ err }}</p>
+        {% endfor %}
+    </div>
+    {% endif %}
+</div>
+{% endfor %}
+
+{% if not reports %}
+<div class="card">
+    <p style="color: #888;">No slave databases to review. Upload files on the Sync Dashboard first.</p>
+    <a href="{{ url_for('sync_dashboard') }}" class="btn secondary">← Back to Sync</a>
+</div>
+{% else %}
+<div class="card">
+    <button type="submit" class="btn block" style="background: #4CAF50; font-size: 1.1em; padding: 15px;">
+        ✅ Apply Merge
+    </button>
+    <a href="{{ url_for('sync_dashboard') }}" class="btn secondary block" style="margin-top: 10px;">
+        ← Back to Sync
+    </a>
+</div>
+{% endif %}
+
+</form>
+{% endblock %}

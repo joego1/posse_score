@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Stage {{ current_stage }} Complete{% endblock %}
+
+{% block content %}
+<div class="card" style="text-align: center;">
+    <h2 style="color: #4caf50;">✓ Stage {{ current_stage }} Complete!</h2>
+    <p>All shooters in Posse {{ state.current_posse }} have been scored.</p>
+</div>
+
+{% if next_stage %}
+<div class="card">
+    <a href="{{ url_for('next_stage') }}" class="btn block" style="font-size: 1.2em; padding: 15px;">
+        → Advance to Stage {{ next_stage }}
+    </a>
+</div>
+{% else %}
+<div class="card" style="text-align: center;">
+    <h2 style="color: #e94560;">🏆 All Stages Complete!</h2>
+    <p>This posse has finished all stages.</p>
+</div>
+{% endif %}
+
+<div class="card">
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('scoring') }}" class="btn secondary" style="flex: 1;">Back to Scoring</a>
+        <a href="{{ url_for('results') }}" class="btn secondary" style="flex: 1;">View Results</a>
+    </div>
+</div>
+{% endblock %}

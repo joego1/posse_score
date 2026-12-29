@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Score Conflict{% endblock %}
+
+{% block content %}
+<div class="card" style="border: 2px solid #e94560;">
+    <h2 style="color: #e94560;">⚠️ Score Already Exists</h2>
+    
+    <p style="text-align: center; font-size: 1.2em;">
+        <strong>{{ pending.alias }}</strong><br>
+        Stage {{ state.current_stage }}
+    </p>
+    
+    <table style="margin: 20px auto;">
+        <thead>
+            <tr>
+                <th></th>
+                <th>Existing</th>
+                <th>New</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>Raw Time</td>
+                <td>{{ "%.2f"|format(pending.existing.raw_time) }}</td>
+                <td style="color: #4caf50;">
+                    {% if pending.is_sdq %}SDQ{% elif pending.is_dnf %}DNF{% else %}{{ "%.2f"|format(pending.raw_time) }}{% endif %}
+                </td>
+            </tr>
+            <tr>
+                <td>Misses</td>
+                <td>{{ pending.existing.misses }}</td>
+                <td style="color: #4caf50;">{{ pending.misses }}</td>
+            </tr>
+            <tr>
+                <td>Procedurals</td>
+                <td>{{ pending.existing.penalties }}</td>
+                <td style="color: #4caf50;">{{ pending.penalties }}</td>
+            </tr>
+            <tr>
+                <td>Bonus</td>
+                <td>{{ pending.existing.bonus }}</td>
+                <td style="color: #4caf50;">{{ pending.bonus }}</td>
+            </tr>
+            <tr style="font-weight: bold;">
+                <td>Total</td>
+                <td>{{ "%.2f"|format(pending.existing.stage_total) }}</td>
+                <td style="color: #4caf50;">
+                    {% if pending.is_sdq %}{{ "%.2f"|format(dq_total) }}{% elif pending.is_dnf %}{{ "%.2f"|format(dq_total) }}{% else %}{{ "%.2f"|format(pending.raw_time + pending.misses * 5 + pending.penalties * 10 - pending.bonus) }}{% endif %}
+                </td>
+            </tr>
+        </tbody>
+    </table>
+    
+    <p style="text-align: center; color: #888; font-size: 0.9em;">
+        Someone else may have already scored this shooter.<br>
+        What would you like to do?
+    </p>
+</div>
+
+<div class="card">
+    <form method="post" action="{{ url_for('score_conflict_resolve') }}">
+        <div style="margin-bottom: 15px;">
+            <label style="display: block; color: #888; font-size: 0.85em; margin-bottom: 5px;">Your name (required to change a score)</label>
+            <input type="text" name="changed_by" placeholder="Enter your name" required
+                   style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 100%;">
+        </div>
+        <button type="submit" name="action" value="overwrite" class="btn block" style="background: #e94560; margin-bottom: 10px;">
+            Overwrite with New Score
+        </button>
+        
+        <button type="submit" name="action" value="keep" class="btn block secondary">
+            Keep Existing Score
+        </button>
+    </form>
+</div>
+
+<div class="card">
+    <a href="{{ url_for('scoring') }}" class="btn secondary block">Cancel & Return to Scoring</a>
+</div>
+{% endblock %}

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Non-adaptive round launcher icon for API 24/25.
+     API 26+ uses the adaptive version in mipmap-anydpi-v26/. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Round background (circle clipped) -->
+    <path
+        android:fillColor="#F5E6CA"
+        android:pathData="M54,54m-54,0a54,54 0,1 1,108 0a54,54 0,1 1,-108 0" />
+    <!-- Cowboy hat brim -->
+    <path
+        android:fillColor="#8B4513"
+        android:pathData="M22,42 Q26,38 34,40 L40,28 Q44,22 48,20 Q52,18 56,20 Q60,22 64,28 L70,40 Q78,38 82,42 Q84,44 82,46 Q78,48 54,48 Q30,48 22,46 Q20,44 22,42z" />
+    <!-- Hat crown -->
+    <path
+        android:fillColor="#A0522D"
+        android:pathData="M38,40 L42,26 Q46,20 50,18 Q54,16 58,18 Q62,20 66,26 L70,40z" />
+    <!-- Hat band -->
+    <path
+        android:fillColor="#DAA520"
+        android:pathData="M38,38 L70,38 L70,42 L38,42z" />
+    <!-- Face circle -->
+    <path
+        android:fillColor="#FFD93D"
+        android:pathData="M54,62m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0" />
+    <!-- Left eye -->
+    <path
+        android:fillColor="#333333"
+        android:pathData="M47,58m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+    <!-- Right eye -->
+    <path
+        android:fillColor="#333333"
+        android:pathData="M61,58m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+    <!-- Smile -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#333333"
+        android:strokeWidth="2"
+        android:pathData="M44,68 Q54,76 64,68" />
+</vector>

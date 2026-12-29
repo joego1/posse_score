@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Results - {{ match.match_name }}{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>{{ match.match_name }}</h2>
+    <p style="color: #888;">{{ match.match_date }} | {{ stages|length }} Stages</p>
+    
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('full_results') }}" class="btn">Full Report</a>
+        <a href="{{ url_for('print_results') }}" class="btn">🖨️ Print</a>
+        <a href="{{ url_for('export') }}" class="btn secondary">Export CSV</a>
+        <a href="{{ url_for('export_session') }}" class="btn secondary">Session Log</a>
+        <a href="{{ url_for('send_results') }}" class="btn secondary">📧 Email Results</a>
+    </div>
+</div>
+
+<!-- Stage Quick Links -->
+<div class="card">
+    <h2>Stage Results</h2>
+    <div class="stage-tabs">
+        {% for s in stages %}
+        <a href="{{ url_for('stage_results', stage_num=s.stage_number) }}">
+            Stage {{ s.stage_number }}
+        </a>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Overall Results -->
+<div class="card">
+    <h2>Overall Standings</h2>
+    {% if results %}
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th>Rk</th>
+                <th>Shooter</th>
+                <th>Total</th>
+                <th>M</th>
+                <th>P</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in results %}
+            <tr>
+                <td>{{ loop.index }}</td>
+                <td>{{ r.alias }}</td>
+                <td>{{ "%.2f"|format(r.match_total_time) }}</td>
+                <td>{{ r.match_total_misses }}</td>
+                <td>{{ r.match_total_penalties }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No scores recorded yet.</p>
+    {% endif %}
+</div>
+{% endblock %}

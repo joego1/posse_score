@@ -1,0 +1,707 @@
+{% extends "base.html" %}
+{% block title %}Scoring - Stage {{ state.current_stage }}{% endblock %}
+
+{% block content %}
+<!-- Offline Status Banner -->
+<div id="offlineBanner" style="display: none; background: #ff9800; color: #000; padding: 10px; text-align: center; margin-bottom: 10px; border-radius: 8px;">
+    <strong>⚠️ OFFLINE MODE</strong> - Scores saved locally. 
+    <span id="pendingCount">0</span> pending.
+    <button onclick="syncPendingScores()" class="btn" style="padding: 5px 10px; margin-left: 10px;">Sync Now</button>
+    <button onclick="downloadPendingCSV()" class="btn secondary" style="padding: 5px 10px;">Download CSV</button>
+</div>
+
+<div id="onlineBanner" style="display: none; background: #4caf50; color: #fff; padding: 10px; text-align: center; margin-bottom: 10px; border-radius: 8px;">
+    ✓ Connected to server
+</div>
+
+<!-- Stage Tabs -->
+<div class="card">
+    <h2>Stage</h2>
+    <div class="stage-tabs">
+        {% for s in stages %}
+        <a href="{{ url_for('set_stage', stage_num=s.stage_number) }}" 
+           class="{{ 'active' if s.stage_number == state.current_stage else '' }}">
+            {{ s.stage_number }}
+        </a>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Posse Tabs -->
+<div class="card">
+    <h2>Posse</h2>
+    <div class="posse-tabs">
+        {% for p in posses %}
+        <a href="{{ url_for('set_posse', posse_num=p) }}" 
+           class="{{ 'active' if p == state.current_posse else '' }}">
+            {{ p }}
+        </a>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Quick Score Entry -->
+<div class="card">
+    <h2>Quick Score</h2>
+    <form id="scoreForm" method="post" action="{{ url_for('score') }}">
+        <input type="hidden" name="shooter_id" value="{{ current_shooter_id or '' }}">
+        <input type="hidden" id="currentShooterAlias" value="{% if current_shooter_id %}{% set current = roster|selectattr('shooter_id', 'equalto', current_shooter_id)|first %}{{ current.alias if current else '' }}{% endif %}">
+        
+        {% if current_shooter_id %}
+        {% set current = roster|selectattr('shooter_id', 'equalto', current_shooter_id)|first %}
+        {% if current %}
+        <p style="text-align: center; font-size: 1.2em; color: #e94560;">
+            <strong>#{{ current.index }} - {{ current.alias }}</strong>
+        </p>
+        {% else %}
+        <p style="text-align: center; color: #888;">Shooter not found in roster</p>
+        {% endif %}
+        {% else %}
+        <p style="text-align: center; color: #888;">Tap a shooter below to select</p>
+        {% endif %}
+        
+        <div class="score-input-row">
+            <input type="text" name="raw_time" id="rawTime" placeholder="Time" class="time-input" 
+                   inputmode="decimal" autocomplete="off" autofocus
+                   {% if not current_shooter_id %}disabled{% endif %}>
+            <input type="text" name="misses" id="misses" placeholder="M" inputmode="numeric" autocomplete="off">
+            <input type="text" name="penalties" id="penalties" placeholder="P" inputmode="numeric" autocomplete="off">
+            <input type="text" name="bonus" id="bonus" placeholder="B" inputmode="numeric" autocomplete="off">
+        </div>
+        
+        <button type="submit" class="btn block" {% if not current_shooter_id %}disabled{% endif %}>
+            Score & Next
+        </button>
+    </form>
+    
+    <!-- Special Penalty Buttons -->
+    {% if current_shooter_id %}
+    <div style="margin-top: 15px; display: flex; gap: 10px;">
+        <button type="button" class="btn block" style="flex: 1; background: #b71c1c; padding: 12px;" 
+                onclick="submitSpecial('SDQ')">SDQ</button>
+        <button type="button" class="btn block" style="flex: 1; background: #e65100; padding: 12px;" 
+                onclick="submitSpecial('DNF')">DNF</button>
+        <button type="button" class="btn block" style="flex: 1; background: #4a148c; padding: 12px;" 
+                onclick="showMdqModal()">MDQ</button>
+    </div>
+    {% endif %}
+</div>
+
+<!-- Roster -->
+<div class="card">
+    <h2>Roster - Posse {{ state.current_posse }}</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Shooter</th>
+                <th>Time</th>
+                <th>M</th>
+                <th>P</th>
+            </tr>
+        </thead>
+        <tbody id="rosterBody">
+            {% for r in roster %}
+            <tr class="shooter-row {{ 'current' if r.is_current else ('scored' if r.score else 'unscored') }}"
+                onclick="selectShooter(this, '{{ r.alias }}', {{ r.shooter_id }}, {{ r.index }})"
+                data-alias="{{ r.alias }}"
+                data-shooter-id="{{ r.shooter_id }}"
+                data-index="{{ r.index }}">
+                <td>{{ r.index }}</td>
+                <td>{{ r.alias }}</td>
+                {% if r.score %}
+                <td class="score-time">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                <td class="score-misses">{{ r.score.misses }}</td>
+                <td class="score-penalties">{{ r.score.penalties }}</td>
+                {% else %}
+                <td class="score-time">-</td>
+                <td class="score-misses">-</td>
+                <td class="score-penalties">-</td>
+                {% endif %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<!-- Navigation -->
+<div class="card">
+    <a href="{{ url_for('next_stage') }}" class="btn secondary block">Next Stage →</a>
+</div>
+
+<!-- MDQ Modal -->
+{% if current_shooter_id %}
+<div id="mdqModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
+     background: rgba(0,0,0,0.8); z-index: 1000; justify-content: center; align-items: center;">
+    <div class="card" style="max-width: 400px; margin: 20px;">
+        <h2 style="color: #e94560;">Match Disqualification</h2>
+        {% set current = roster|selectattr('shooter_id', 'equalto', current_shooter_id)|first %}
+        <p>Apply MDQ to: <strong>{{ current.alias if current else 'Unknown' }}</strong></p>
+        <form method="post" action="{{ url_for('apply_mdq') }}">
+            <input type="hidden" name="shooter_id" value="{{ current_shooter_id }}">
+            <label>Reason:</label>
+            <select name="mdq_reason" required style="margin-bottom: 15px;">
+                <option value="">-- Select Reason --</option>
+                <option value="170 Violation">170 Violation</option>
+                <option value="Unsafe Gun Handling">Unsafe Gun Handling</option>
+                <option value="Broke 180">Broke 180</option>
+                <option value="Loaded Gun in Unloading Area">Loaded Gun in Unloading Area</option>
+                <option value="Dropped Loaded Gun">Dropped Loaded Gun</option>
+                <option value="Other Safety Violation">Other Safety Violation</option>
+            </select>
+            <div style="display: flex; gap: 10px;">
+                <button type="button" class="btn secondary block" onclick="hideMdqModal()">Cancel</button>
+                <button type="submit" class="btn block" style="background: #4a148c;">Apply MDQ</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<script>
+// Offline storage keys
+const STORAGE_KEY = 'posse_pending_scores';
+const SCORER_KEY = 'posse_scorer_name';
+
+// Current state from server
+const currentStage = {{ state.current_stage }};
+const currentPosse = {{ state.current_posse }};
+const scorerName = '{{ session.get("scorer_name", "Unknown") }}';
+
+// Map of stage_number -> num_shots for SDQ/DNF total calculation
+const stageNumShots = {
+{% for s in stages %}    {{ s.stage_number }}: {{ s.num_shots or 24 }}{% if not loop.last %},{% endif %}
+{% endfor %}};
+
+function dqTotalForStage(stageNum) {
+    var n = stageNumShots[stageNum] || 24;
+    return (n * 5) + 30;
+}
+
+// Check online status
+let isOnline = true;
+
+function getPendingScores() {
+    const data = localStorage.getItem(STORAGE_KEY);
+    return data ? JSON.parse(data) : [];
+}
+
+function savePendingScores(scores) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(scores));
+    updatePendingCount();
+}
+
+function updatePendingCount() {
+    const pending = getPendingScores();
+    document.getElementById('pendingCount').textContent = pending.length;
+
+    // Update roster display for pending scores
+    pending.forEach(function(score) {
+        if (score.stage === currentStage) {
+            var row = document.querySelector('tr[data-alias="' + score.shooter_alias + '"]');
+            if (row) {
+                var timeCell = row.querySelector('.score-time');
+                var missCell = row.querySelector('.score-misses');
+                var penCell = row.querySelector('.score-penalties');
+                if (timeCell && timeCell.textContent.trim() === '-') {
+                    var total = parseFloat(score.raw_time) + (parseInt(score.misses) * 5) + (parseInt(score.penalties) * 10) - parseInt(score.bonus);
+                    if (score.is_sdq) total = dqTotalForStage(score.stage);
+                    if (score.is_dnf) total = dqTotalForStage(score.stage);
+                    timeCell.textContent = total.toFixed(2) + '*';
+                    timeCell.style.color = '#ff9800';
+                    missCell.textContent = score.misses;
+                    penCell.textContent = score.penalties;
+                }
+            }
+        }
+    });
+}
+
+function addPendingScore(scoreData) {
+    var pending = getPendingScores();
+    scoreData.timestamp = new Date().toISOString();
+    scoreData.scorer = scorerName;
+    pending.push(scoreData);
+    savePendingScores(pending);
+}
+
+function updateRosterRow(alias, total, misses, penalties, isPending) {
+    var row = document.querySelector('tr[data-alias="' + alias + '"]');
+    if (row) {
+        var timeCell = row.querySelector('.score-time');
+        var missCell = row.querySelector('.score-misses');
+        var penCell = row.querySelector('.score-penalties');
+        if (timeCell) {
+            timeCell.textContent = total.toFixed(2) + (isPending ? '*' : '');
+            timeCell.style.color = isPending ? '#ff9800' : '#4caf50';
+        }
+        if (missCell) missCell.textContent = misses;
+        if (penCell) penCell.textContent = penalties;
+        row.classList.remove('current', 'unscored');
+        row.classList.add('scored');
+    }
+    // Clear the form
+    document.getElementById('rawTime').value = '';
+    document.getElementById('misses').value = '';
+    document.getElementById('penalties').value = '';
+    document.getElementById('bonus').value = '';
+}
+
+function selectNextUnscored() {
+    var rows = document.querySelectorAll('#rosterBody tr');
+    var nextRow = null;
+
+    // Find the current shooter's position
+    var currentIdx = 0;
+    for (var i = 0; i < rows.length; i++) {
+        if (rows[i].classList.contains('current')) {
+            currentIdx = i;
+            break;
+        }
+    }
+
+    // Search from after current shooter, wrapping around
+    for (var offset = 1; offset <= rows.length; offset++) {
+        var idx = (currentIdx + offset) % rows.length;
+        var timeCell = rows[idx].querySelector('.score-time');
+        if (timeCell && timeCell.textContent.trim() === '-') {
+            nextRow = rows[idx];
+            break;
+        }
+    }
+
+    // Remove current highlight from all rows
+    rows.forEach(function(r) { r.classList.remove('current'); });
+
+    if (nextRow) {
+        nextRow.classList.add('current');
+        var alias = nextRow.getAttribute('data-alias');
+        var shooterId = nextRow.getAttribute('data-shooter-id');
+        var index = nextRow.getAttribute('data-index');
+        document.getElementById('currentShooterAlias').value = alias;
+        document.querySelector('input[name="shooter_id"]').value = shooterId;
+
+        var nameDisplay = document.querySelector('#scoreForm p[style*="text-align: center"]');
+        if (nameDisplay) {
+            nameDisplay.innerHTML = '<strong>#' + index + ' - ' + alias + '</strong>';
+            nameDisplay.style.color = '#e94560';
+        }
+
+        var rawInput = document.getElementById('rawTime');
+        var submitBtn = document.querySelector('#scoreForm button[type="submit"]');
+        if (rawInput) { rawInput.disabled = false; rawInput.focus(); }
+        if (submitBtn) submitBtn.disabled = false;
+        nextRow.scrollIntoView({block: 'center', behavior: 'smooth'});
+    } else {
+        var nameDisplay = document.querySelector('#scoreForm p[style*="text-align: center"]');
+        if (nameDisplay) {
+            nameDisplay.innerHTML = 'All shooters scored!';
+            nameDisplay.style.color = '#4caf50';
+        }
+        document.getElementById('currentShooterAlias').value = '';
+    }
+}
+
+function selectShooter(row, alias, shooterId, index) {
+    if (isOnline) {
+        fetch('/select_shooter/' + shooterId, { signal: AbortSignal.timeout(3000) }).then(function(resp) {
+            if (!resp.ok) throw new Error('offline');
+            selectShooterLocal(row, alias, shooterId, index);
+        }).catch(function() {
+            selectShooterLocal(row, alias, shooterId, index);
+        });
+    } else {
+        selectShooterLocal(row, alias, shooterId, index);
+    }
+}
+
+function selectShooterLocal(row, alias, shooterId, index) {
+    document.querySelectorAll('#rosterBody tr').forEach(function(r) { r.classList.remove('current'); });
+    row.classList.add('current');
+
+    document.getElementById('currentShooterAlias').value = alias;
+    document.querySelector('input[name="shooter_id"]').value = shooterId;
+
+    var nameDisplay = document.querySelector('#scoreForm p[style*="text-align: center"]');
+    if (nameDisplay) {
+        nameDisplay.innerHTML = '<strong>#' + index + ' - ' + alias + '</strong>';
+        nameDisplay.style.color = '#e94560';
+    }
+
+    var rawInput = document.getElementById('rawTime');
+    var submitBtn = document.querySelector('#scoreForm button[type="submit"]');
+    if (rawInput) { rawInput.disabled = false; rawInput.focus(); }
+    if (submitBtn) submitBtn.disabled = false;
+}
+
+async function checkOnlineStatus() {
+    try {
+        var response = await fetch('/api/ping', {
+            method: 'GET',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(3000)
+        });
+        if (response.ok) {
+            if (!isOnline) {
+                isOnline = true;
+                document.getElementById('offlineBanner').style.display = 'none';
+                document.getElementById('onlineBanner').style.display = 'block';
+                setTimeout(function() {
+                    document.getElementById('onlineBanner').style.display = 'none';
+                }, 3000);
+                syncPendingScores();
+            }
+            return true;
+        }
+    } catch (e) {
+        // Offline
+    }
+
+    if (isOnline) {
+        isOnline = false;
+        document.getElementById('offlineBanner').style.display = 'block';
+        document.getElementById('onlineBanner').style.display = 'none';
+    }
+    return false;
+}
+
+async function syncPendingScores() {
+    var pending = getPendingScores();
+    if (pending.length === 0) {
+        alert('No pending scores to sync.');
+        return;
+    }
+
+    var synced = 0;
+    var failed = 0;
+    var remaining = [];
+
+    for (var i = 0; i < pending.length; i++) {
+        var score = pending[i];
+        try {
+            var response = await fetch('/api/score', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(score),
+                signal: AbortSignal.timeout(5000)
+            });
+
+            if (response.ok) {
+                var result = await response.json();
+                updateRosterRow(score.shooter_alias, result.total, score.misses, score.penalties, false);
+                synced++;
+            } else {
+                var err = await response.json();
+                console.error('Sync error:', err);
+                remaining.push(score);
+                failed++;
+            }
+        } catch (e) {
+            console.error('Network error:', e);
+            remaining.push(score);
+            failed++;
+        }
+    }
+
+    savePendingScores(remaining);
+
+    if (synced > 0) {
+        alert('Synced ' + synced + ' scores!' + (failed > 0 ? ' ' + failed + ' failed.' : ''));
+    } else if (failed > 0) {
+        alert('Failed to sync ' + failed + ' scores. Server may be offline.');
+    }
+}
+
+function downloadPendingCSV() {
+    var pending = getPendingScores();
+    if (pending.length === 0) {
+        alert('No pending scores to download.');
+        return;
+    }
+
+    // Create CSV
+    var headers = ['timestamp', 'action', 'shooter_alias', 'stage', 'raw_time', 'misses', 'penalties', 'bonus', 'is_sdq', 'is_dnf', 'mdq_reason', 'scorer'];
+    var rows = pending.map(function(s) {
+        return [
+            s.timestamp,
+            s.is_sdq ? 'SDQ' : (s.is_dnf ? 'DNF' : 'SCORE'),
+            s.shooter_alias,
+            s.stage,
+            s.raw_time,
+            s.misses,
+            s.penalties,
+            s.bonus,
+            s.is_sdq ? 1 : 0,
+            s.is_dnf ? 1 : 0,
+            '',
+            s.scorer
+        ];
+    });
+
+    var csv = headers.join(',') + '\n';
+    rows.forEach(function(row) {
+        csv += row.map(function(v) { return '"' + v + '"'; }).join(',') + '\n';
+    });
+
+    // Download
+    var blob = new Blob([csv], { type: 'text/csv' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'pending_scores_' + new Date().toISOString().slice(0,10) + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+function submitSpecial(type) {
+    var alias = document.getElementById('currentShooterAlias').value;
+    if (!alias) {
+        alert('No shooter selected');
+        return;
+    }
+
+    var scoreData = {
+        shooter_alias: alias,
+        stage: currentStage,
+        raw_time: dqTotalForStage(currentStage),
+        misses: 0,
+        penalties: 0,
+        bonus: 0,
+        is_sdq: type === 'SDQ',
+        is_dnf: type === 'DNF'
+    };
+
+    if (isOnline) {
+        fetch('/api/score', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({}, scoreData, { scorer: scorerName })),
+            signal: AbortSignal.timeout(5000)
+        }).then(function(resp) {
+            return resp.json().then(function(data) { return { status: resp.status, data: data }; });
+        }).then(function(result) {
+            if (result.status === 409 && result.data.conflict) {
+                handleScoreConflict(scoreData, result.data);
+            } else if (result.data.success) {
+                updateRosterRow(alias, result.data.total, 0, 0, false);
+                selectNextUnscored();
+            } else {
+                throw new Error(result.data.error || 'fail');
+            }
+        }).catch(function() {
+            isOnline = false;
+            document.getElementById('offlineBanner').style.display = 'block';
+            addPendingScore(scoreData);
+            updateRosterRow(alias, scoreData.raw_time, 0, 0, true);
+            selectNextUnscored();
+        });
+    } else {
+        addPendingScore(scoreData);
+        updateRosterRow(alias, scoreData.raw_time, 0, 0, true);
+        selectNextUnscored();
+    }
+}
+
+function handleScoreConflict(scoreData, conflictData) {
+    var ex = conflictData.existing;
+    var msg = 'Score already exists for ' + scoreData.shooter_alias + '!\n\n' +
+        'Existing: ' + ex.stage_total.toFixed(2) +
+        ' (Raw=' + ex.raw_time.toFixed(2) + ' M=' + ex.misses + ' P=' + ex.penalties + ' B=' + ex.bonus + ')\n' +
+        'New:      ';
+    if (scoreData.is_sdq) msg += dqTotalForStage(scoreData.stage).toFixed(2) + ' (SDQ)';
+    else if (scoreData.is_dnf) msg += dqTotalForStage(scoreData.stage).toFixed(2) + ' (DNF)';
+    else {
+        var newTotal = scoreData.raw_time + (scoreData.misses * 5) + (scoreData.penalties * 10) - scoreData.bonus;
+        msg += newTotal.toFixed(2) + ' (Raw=' + scoreData.raw_time.toFixed(2) +
+            ' M=' + scoreData.misses + ' P=' + scoreData.penalties + ' B=' + scoreData.bonus + ')';
+    }
+    msg += '\n\nOverwrite existing score?';
+
+    if (!confirm(msg)) return;
+
+    var changedBy = prompt('Enter your name (required for score changes):');
+    if (!changedBy || !changedBy.trim()) {
+        alert('Name is required to change an existing score.');
+        return;
+    }
+
+    var body = Object.assign({}, scoreData, {
+        scorer: scorerName,
+        force_overwrite: true,
+        changed_by: changedBy.trim()
+    });
+    fetch('/api/score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(5000)
+    }).then(function(resp) {
+        return resp.json();
+    }).then(function(result) {
+        if (result.success) {
+            updateRosterRow(scoreData.shooter_alias, result.total, scoreData.misses, scoreData.penalties, false);
+            selectNextUnscored();
+        } else {
+            alert('Error: ' + (result.error || 'Unknown error'));
+        }
+    }).catch(function() {
+        alert('Failed to submit score change');
+    });
+}
+
+// Intercept form submission - ALWAYS preventDefault to avoid browser POST hanging
+document.getElementById('scoreForm')?.addEventListener('submit', async function(e) {
+    e.preventDefault();
+
+    var alias = document.getElementById('currentShooterAlias').value;
+    var rawTime = document.getElementById('rawTime').value;
+    var misses = document.getElementById('misses').value || '0';
+    var penalties = document.getElementById('penalties').value || '0';
+    var bonus = document.getElementById('bonus').value || '0';
+
+    if (!alias) {
+        alert('No shooter selected');
+        return;
+    }
+
+    if (!rawTime) {
+        alert('Please enter a time');
+        return;
+    }
+
+    // Check for SDQ/DNF text
+    var isSDQ = rawTime.toUpperCase() === 'SDQ';
+    var isDNF = rawTime.toUpperCase() === 'DNF';
+    var time = 0;
+
+    if (isSDQ) {
+        time = dqTotalForStage(currentStage);
+    } else if (isDNF) {
+        time = dqTotalForStage(currentStage);
+    } else {
+        // Auto-decimal
+        var timeStr = rawTime;
+        if (timeStr.indexOf('.') === -1 && timeStr.length > 2) {
+            timeStr = timeStr.slice(0, -2) + '.' + timeStr.slice(-2);
+        }
+        time = parseFloat(timeStr);
+        if (isNaN(time)) {
+            alert('Invalid time: ' + rawTime);
+            return;
+        }
+    }
+
+    var scoreData = {
+        shooter_alias: alias,
+        stage: currentStage,
+        raw_time: time,
+        misses: parseInt(misses),
+        penalties: parseInt(penalties),
+        bonus: parseInt(bonus),
+        is_sdq: isSDQ,
+        is_dnf: isDNF
+    };
+
+    // Try online submission with timeout
+    if (isOnline) {
+        try {
+            var controller = new AbortController();
+            var timeoutId = setTimeout(function() { controller.abort(); }, 5000);
+            var response = await fetch('/api/score', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(Object.assign({}, scoreData, { scorer: scorerName })),
+                signal: controller.signal
+            });
+            clearTimeout(timeoutId);
+
+            var result = await response.json();
+            if (response.status === 409 && result.conflict) {
+                handleScoreConflict(scoreData, result);
+                return;
+            }
+            if (result.success) {
+                updateRosterRow(alias, result.total, scoreData.misses, scoreData.penalties, false);
+                selectNextUnscored();
+                return;
+            }
+        } catch (e) {
+            isOnline = false;
+            document.getElementById('offlineBanner').style.display = 'block';
+        }
+    }
+
+    // Offline save
+    addPendingScore(scoreData);
+    var total = time + (parseInt(misses) * 5) + (parseInt(penalties) * 10) - parseInt(bonus);
+    if (isSDQ) total = dqTotalForStage(currentStage);
+    if (isDNF) total = dqTotalForStage(currentStage);
+    updateRosterRow(alias, total, parseInt(misses), parseInt(penalties), true);
+    selectNextUnscored();
+});
+
+// MDQ modal functions
+function showMdqModal() {
+    document.getElementById('mdqModal').style.display = 'flex';
+}
+function hideMdqModal() {
+    document.getElementById('mdqModal').style.display = 'none';
+}
+
+// Auto-focus time input and scroll to current shooter on page load
+document.addEventListener('DOMContentLoaded', function() {
+    var currentRow = document.querySelector('#rosterBody tr.current');
+    if (currentRow) {
+        setTimeout(function() {
+            currentRow.scrollIntoView({block: 'center', behavior: 'auto'});
+        }, 50);
+    }
+
+    var timeInput = document.querySelector('input[name="raw_time"]');
+    if (timeInput && !timeInput.disabled) {
+        setTimeout(function() {
+            timeInput.focus();
+            timeInput.click();
+        }, 100);
+    }
+
+    // Check online status
+    checkOnlineStatus();
+    updatePendingCount();
+
+    // Periodic online check
+    setInterval(checkOnlineStatus, 5000);
+
+    // Intercept navigation links when offline
+    document.querySelectorAll('.stage-tabs a, .posse-tabs a').forEach(function(link) {
+        link.addEventListener('click', function(e) {
+            if (!isOnline) {
+                e.preventDefault();
+                alert('Stage/Posse switching unavailable offline. Sync pending scores first.');
+            }
+        });
+    });
+
+    // Intercept Next Stage link when offline
+    var nextStageLink = document.querySelector('a[href*="next_stage"]');
+    if (nextStageLink) {
+        nextStageLink.addEventListener('click', function(e) {
+            if (!isOnline) {
+                e.preventDefault();
+                alert('Stage navigation unavailable offline. Sync pending scores first.');
+            }
+        });
+    }
+});
+
+// Re-focus after clicking anywhere in the score form area
+document.querySelector('.card:has(form)')?.addEventListener('click', function(e) {
+    if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'BUTTON') {
+        var timeInput = document.querySelector('input[name="raw_time"]');
+        if (timeInput && !timeInput.disabled) {
+            timeInput.focus();
+        }
+    }
+});
+</script>
+{% endblock %}

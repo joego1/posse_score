@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Manage Match{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>{{ match.match_name }}</h2>
+    <p style="color: #888;">{{ match.match_date or 'No date set' }} | {{ stages|length }} Stages</p>
+    
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('scoring') }}" class="btn">Start Scoring</a>
+        <a href="{{ url_for('results') }}" class="btn secondary">View Results</a>
+    </div>
+</div>
+
+<!-- Select Posse for Scoring -->
+<div class="card">
+    <h2>Select Posse</h2>
+    <p style="color: #888; margin-bottom: 10px;">Current: Posse {{ state.current_posse }}</p>
+    <div class="posse-tabs">
+        {% for posse_num in posses.keys()|sort if posses %}
+        <a href="{{ url_for('set_posse', posse_num=posse_num) }}" 
+           class="{{ 'active' if posse_num == state.current_posse else '' }}">
+            {{ posse_num }}
+        </a>
+        {% else %}
+        <a href="{{ url_for('set_posse', posse_num=1) }}" 
+           class="{{ 'active' if 1 == state.current_posse else '' }}">1</a>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Add Shooter -->
+<div class="card">
+    <h2>Add Shooter</h2>
+    <form method="post" action="{{ url_for('add_shooter') }}">
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <input type="text" name="alias" placeholder="Shooter Alias" style="flex: 2; min-width: 150px;" required>
+            <input type="number" name="posse" placeholder="Posse" value="1" min="1" max="10" style="flex: 1; min-width: 80px;">
+            <button type="submit" class="btn">Add</button>
+        </div>
+        <input type="text" name="category" placeholder="Category (optional)" style="margin-top: 10px;">
+    </form>
+</div>
+
+<!-- Quick Add Multiple -->
+<div class="card">
+    <h2>Quick Add Multiple Shooters</h2>
+    <form method="post" action="{{ url_for('add_multiple_shooters') }}">
+        <label>Enter one alias per line:</label>
+        <textarea name="shooters" rows="5" placeholder="Wyatt Earp&#10;Doc Holliday&#10;Wild Bill" style="width: 100%; padding: 10px; background: #1a1a2e; color: #eee; border: 1px solid #0f3460; border-radius: 5px;"></textarea>
+        
+        <div style="display: flex; gap: 10px; margin-top: 10px;">
+            <input type="number" name="posse" placeholder="Posse" value="1" min="1" max="10" style="flex: 1;">
+            <button type="submit" class="btn">Add All</button>
+        </div>
+    </form>
+</div>
+
+<!-- Current Roster -->
+<div class="card">
+    <h2>Current Roster</h2>
+    
+    {% if posses %}
+        {% for posse_num, shooters in posses|dictsort %}
+        <h3 style="color: #e94560; margin-top: 15px;">Posse {{ posse_num }} ({{ shooters|length }} shooters)</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Alias</th>
+                    <th>Category</th>
+                    <th>Move</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in shooters %}
+                <tr>
+                    <td>{{ loop.index }}</td>
+                    <td>{{ s.alias }}</td>
+                    <td>{{ s.category or '-' }}</td>
+                    <td>
+                        <form method="post" action="{{ url_for('change_posse') }}" style="display:flex; gap:4px; margin:0;">
+                            <input type="hidden" name="shooter_id" value="{{ s.shooter_id }}">
+                            <input type="number" name="new_posse" min="1" max="20" placeholder="P#"
+                                style="width:50px; padding:4px; font-size:0.85em; text-align:center;">
+                            <button type="submit" class="btn small secondary" style="padding:4px 8px; font-size:0.8em;">→</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endfor %}
+    {% else %}
+        <p style="color: #888;">No shooters added yet. Use the form above to add shooters.</p>
+    {% endif %}
+</div>
+
+<!-- Stages -->
+<div class="card">
+    <h2>Stages</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Name</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for s in stages %}
+            <tr>
+                <td>{{ s.stage_number }}</td>
+                <td>{{ s.stage_name or 'Stage ' + s.stage_number|string }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="card">
+    <a href="{{ url_for('index') }}" class="btn secondary block">← Back to Matches</a>
+</div>
+{% endblock %}

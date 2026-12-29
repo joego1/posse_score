@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Full Results - {{ match.match_name }}{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>{{ match.match_name }}</h2>
+    <p style="color: #888;">{{ match.match_date }} | {{ stage_data|length }} Stages</p>
+    
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('results') }}" class="btn secondary">← Summary View</a>
+        <a href="{{ url_for('export') }}" class="btn secondary">Export CSV</a>
+    </div>
+</div>
+
+<!-- Overall Standings -->
+<div class="card">
+    <h2>🏆 Overall Standings</h2>
+    {% if overall_results %}
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th>Rk</th>
+                <th>Shooter</th>
+                <th>Total</th>
+                <th>M</th>
+                <th>P</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in overall_results %}
+            <tr>
+                <td style="font-weight: bold; color: #e94560;">{{ loop.index }}</td>
+                <td>{{ r.alias }}</td>
+                <td>{{ "%.2f"|format(r.match_total_time) }}</td>
+                <td>{{ r.match_total_misses }}</td>
+                <td>{{ r.match_total_penalties }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No scores recorded yet.</p>
+    {% endif %}
+</div>
+
+<!-- Stage by Stage Results -->
+{% for sd in stage_data %}
+<div class="card">
+    <h2>Stage {{ sd.stage.stage_number }}: {{ sd.stage.stage_name or '' }}</h2>
+    {% if sd.results %}
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th>Rk</th>
+                <th>Shooter</th>
+                <th>Raw</th>
+                <th>M</th>
+                <th>P</th>
+                <th>B</th>
+                <th>Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in sd.results %}
+            <tr>
+                <td>{{ loop.index }}</td>
+                <td>{{ r.alias }}</td>
+                {% if r.score %}
+                    {% if r.score.is_sdq %}
+                    <td colspan="4" style="color: #e94560;">SDQ</td>
+                    <td style="color: #e94560;">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% elif r.score.is_dnf %}
+                    <td colspan="4" style="color: #ff9800;">DNF</td>
+                    <td style="color: #ff9800;">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% else %}
+                    <td>{{ "%.2f"|format(r.score.raw_time) }}</td>
+                    <td>{{ r.score.misses }}</td>
+                    <td>{{ r.score.penalties }}</td>
+                    <td>{{ r.score.bonus }}</td>
+                    <td>{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% endif %}
+                {% else %}
+                <td colspan="5" style="color: #888;">Not scored</td>
+                {% endif %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No scores for this stage.</p>
+    {% endif %}
+</div>
+{% endfor %}
+
+<!-- Clean Shooters -->
+{% if clean_shooters %}
+<div class="card">
+    <h2>🎯 Clean Shooters</h2>
+    <p style="color: #888; font-size: 0.9em;">No misses or procedurals for the entire match:</p>
+    <ul style="color: #4caf50;">
+        {% for alias in clean_shooters %}
+        <li>{{ alias }}</li>
+        {% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<!-- Audit Log -->
+{% if audit_log %}
+<div class="card">
+    <h2>📝 Score Changes (Audit Log)</h2>
+    <table class="results-table" style="font-size: 0.85em;">
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Shooter</th>
+                <th>Stage</th>
+                <th>Change</th>
+                <th>By</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for a in audit_log %}
+            <tr>
+                <td>{{ a.changed_at[:16] if a.changed_at else '-' }}</td>
+                <td>{{ a.alias }}</td>
+                <td>{{ a.stage_number }}</td>
+                <td>
+                    {% if a.old_raw_time %}
+                    {{ "%.2f"|format(a.old_raw_time) }} → {{ "%.2f"|format(a.new_raw_time) }}
+                    {% else %}
+                    New: {{ "%.2f"|format(a.new_raw_time) if a.new_raw_time else '-' }}
+                    {% endif %}
+                </td>
+                <td>{{ a.changed_by or 'Unknown' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+<div class="card">
+    <a href="{{ url_for('results') }}" class="btn secondary block">← Back to Summary</a>
+</div>
+{% endblock %}

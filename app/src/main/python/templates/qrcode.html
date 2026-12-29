@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Connect Devices - Posse Score{% endblock %}
+
+{% block content %}
+<div class="card" style="text-align: center;">
+    <h2>Connect Other Devices</h2>
+    <p style="color: #888; margin-bottom: 15px;">
+        Scan this QR code with another phone or tablet to open Posse Score
+    </p>
+
+    <div style="background: white; display: inline-block; padding: 10px; border-radius: 10px; margin: 10px auto;">
+        {{ qr_svg | safe }}
+    </div>
+
+    <p style="margin-top: 15px; font-size: 1.1em;">
+        <strong style="color: #e94560;">{{ server_url }}</strong>
+    </p>
+    <p style="color: #888; font-size: 0.85em;">
+        All devices must be on the same WiFi network
+    </p>
+</div>
+{% endblock %}

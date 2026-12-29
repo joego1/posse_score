@@ -1,0 +1,579 @@
+{% extends "base.html" %}
+{% block title %}Posse Score - Command{% endblock %}
+{% block content %}
+<style>
+    /* === Command page: reclaim every pixel for the terminal ============ */
+
+    /* Let the terminal use the full tablet width */
+    .container {
+        max-width: 960px;
+        padding: 4px 6px;          /* was 10px */
+    }
+
+    /* Shrink the global header on this page only */
+    header {
+        padding: 4px 10px !important;
+    }
+    header h1 {
+        font-size: 1em !important;
+    }
+    header .btn.small {
+        padding: 4px 8px !important;
+        font-size: 0.8em !important;
+    }
+
+    /* Collapse the status bar into a single thin line */
+    .status-bar {
+        padding: 3px 10px !important;
+        font-size: 0.75em !important;
+    }
+    .status-bar .status-label {
+        display: none;             /* drop "Stage / Posse / Scorer" labels */
+    }
+    .status-bar .status-item {
+        display: inline-flex;
+        gap: 4px;
+    }
+    .status-bar .status-item::before {
+        content: attr(data-tag);
+        color: #888;
+    }
+
+    /* Compact nav row */
+    nav {
+        padding: 4px 6px !important;
+        gap: 4px !important;
+    }
+    nav a {
+        padding: 4px 10px !important;
+        font-size: 0.8em !important;
+    }
+
+    /* Hide the flash bar's margin when empty */
+    .flash-messages:empty { display: none; }
+
+    .terminal {
+        background: #0a0a0a;
+        border: 1px solid #0f3460;
+        border-radius: 8px;
+        padding: 6px;
+        font-family: 'Courier New', Courier, monospace;
+        /* Smaller base so more help text fits on screen */
+        font-size: clamp(10px, 2.4vw, 13px);
+        color: #33ff33;
+        display: flex;
+        flex-direction: column;
+        /* Height is set dynamically by sizeTerminal() to handle address bar,
+           on-screen keyboard, orientation, and per-device chrome. */
+        height: 60vh; /* fallback only — JS overrides on load */
+    }
+
+    .terminal-output {
+        flex: 1;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+        padding-bottom: 5px;
+        line-height: 1.25;
+        /* Even smaller than the input row so help text fits more per line */
+        font-size: clamp(9px, 2.2vw, 12px);
+    }
+
+    /* Help output only: hanging indent so browser-wrapped continuations
+       sit under column 4 instead of snapping back to column 0. Regular
+       command output (results tables, etc.) keeps its native alignment. */
+    .term-line.help-line {
+        padding-left: 4ch;
+        text-indent: -4ch;
+    }
+    /* Keep blank lines visible (otherwise empty divs collapse to 0 height). */
+    .term-line:empty::before {
+        content: "\00a0";
+    }
+
+    .suggestions-bar {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 6px 0;
+        flex-shrink: 0;
+        min-height: 0;
+    }
+
+    .suggestions-bar:empty {
+        display: none;
+    }
+
+    .suggestion-btn {
+        background: #0f3460;
+        color: #33ff33;
+        border: 1px solid #1a4a8a;
+        border-radius: 4px;
+        padding: 6px 12px;
+        font-family: 'Courier New', Courier, monospace;
+        font-size: clamp(11px, 3vw, 14px);
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+    .suggestion-btn:hover, .suggestion-btn:active {
+        background: #e94560;
+        color: white;
+        border-color: #e94560;
+    }
+
+    .file-buttons {
+        display: flex;
+        gap: 6px;
+        padding: 3px 0;
+        flex-shrink: 0;
+        border-top: 1px solid #0f3460;
+    }
+
+    .file-btn {
+        background: #0f3460;
+        color: #eee;
+        border: 1px solid #1a4a8a;
+        border-radius: 4px;
+        padding: 4px 8px;
+        font-size: clamp(10px, 2.6vw, 12px);
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+    .file-btn:hover, .file-btn:active {
+        background: #e94560;
+        border-color: #e94560;
+    }
+
+    .file-btn-hidden {
+        display: none;
+    }
+
+    .terminal-input-row {
+        display: flex;
+        align-items: center;
+        border-top: 1px solid #0f3460;
+        padding-top: 8px;
+        flex-shrink: 0;
+    }
+
+    .terminal-prompt {
+        color: #e94560;
+        font-family: 'Courier New', Courier, monospace;
+        font-size: clamp(11px, 2.6vw, 14px);
+        white-space: nowrap;
+        margin-right: 4px;
+    }
+
+    .terminal-input-row input {
+        flex: 1;
+        background: transparent;
+        border: none;
+        color: #33ff33;
+        font-family: 'Courier New', Courier, monospace;
+        font-size: clamp(11px, 2.6vw, 14px);
+        padding: 4px;
+        margin: 0;
+        outline: none;
+        width: auto;
+    }
+
+    .terminal-input-row input:focus {
+        border: none;
+        outline: none;
+    }
+
+    .terminal-input-row input::placeholder {
+        color: #666;
+        font-style: italic;
+    }
+
+    @keyframes blink-prompt {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.2; }
+    }
+
+    .terminal-prompt.waiting {
+        animation: blink-prompt 1s step-end infinite;
+    }
+</style>
+
+<div class="terminal" id="terminal">
+    <div class="terminal-output" id="termOutput">Welcome to Posse Score command interface.
+Type 'help' for commands.
+
+</div>
+    <div class="suggestions-bar" id="suggestionsBar"></div>
+    <div class="file-buttons">
+        <button class="file-btn" onclick="uploadFile('shadow_load')" title="Load Shadow Registry">📂 Shadow</button>
+        <button class="file-btn" onclick="uploadFile('import')" title="Import Match CSV">📂 Match CSV</button>
+        <input type="file" id="fileInput" class="file-btn-hidden" accept=".csv,.txt">
+    </div>
+    <div class="terminal-input-row">
+        <span class="terminal-prompt" id="termPrompt">(score) </span>
+        <input type="text" id="termInput" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+</div>
+
+<script>
+var termOutput = document.getElementById('termOutput');
+var termInput = document.getElementById('termInput');
+var termPrompt = document.getElementById('termPrompt');
+var suggestionsBar = document.getElementById('suggestionsBar');
+var terminalEl = document.getElementById('terminal');
+var cmdHistory = [];
+var histIdx = -1;
+var curPrompt = '(score) ';
+var waitingForInput = false;
+var completeTimer = null;
+
+// Dynamically size the terminal so its bottom edge always sits at the bottom
+// of the visible viewport. visualViewport.height shrinks when the on-screen
+// keyboard appears, so the terminal compresses upward and the input row
+// stays in view instead of being pushed off-screen.
+function sizeTerminal() {
+    var topOffset = terminalEl.getBoundingClientRect().top;
+    var vv = window.visualViewport;
+    var availH = vv ? vv.height : window.innerHeight;
+    // visualViewport's coordinate origin tracks the visible region; add
+    // pageTop-style offsetTop only when visualViewport isn't available.
+    var bottomMargin = 8;
+    var newH = Math.max(120, availH - topOffset - bottomMargin);
+    terminalEl.style.height = newH + 'px';
+    // Keep the bottom (input row) visible after resize
+    termOutput.scrollTop = termOutput.scrollHeight;
+}
+
+window.addEventListener('load', sizeTerminal);
+window.addEventListener('resize', sizeTerminal);
+window.addEventListener('orientationchange', function() {
+    // Orientation change fires before the new layout settles; re-measure.
+    setTimeout(sizeTerminal, 100);
+    setTimeout(sizeTerminal, 400);
+});
+if (window.visualViewport) {
+    // Fires on keyboard show/hide and address-bar collapse/expand.
+    window.visualViewport.addEventListener('resize', sizeTerminal);
+    window.visualViewport.addEventListener('scroll', sizeTerminal);
+}
+
+function termScroll() {
+    termOutput.scrollTop = termOutput.scrollHeight;
+    // Ensure input row is visible when keyboard is open
+    setTimeout(function() {
+        termInput.scrollIntoView({block: 'nearest', behavior: 'auto'});
+    }, 50);
+}
+
+function ansiToHtml(text) {
+    var ansiMap = {
+        '91': '#ff6b6b', '92': '#33ff33',
+        '93': '#ffcc00', '96': '#00d9ff', '0': null
+    };
+    var parts = text.split(/\033\[(\d+)m/);
+    if (parts.length === 1) return null;
+    var frag = document.createDocumentFragment();
+    var curSpan = null;
+    for (var i = 0; i < parts.length; i++) {
+        if (i % 2 === 0) {
+            if (parts[i]) {
+                if (curSpan) curSpan.appendChild(document.createTextNode(parts[i]));
+                else frag.appendChild(document.createTextNode(parts[i]));
+            }
+        } else {
+            var code = parts[i];
+            if (code === '0') curSpan = null;
+            else if (ansiMap[code]) {
+                curSpan = document.createElement('span');
+                curSpan.style.color = ansiMap[code];
+                frag.appendChild(curSpan);
+            }
+        }
+    }
+    return frag;
+}
+
+// Track the current "open" output line. Each \n closes the line and the
+// next chunk starts a fresh .term-line div. Per-line divs make the CSS
+// hanging-indent rule apply correctly to browser-wrapped continuations.
+var currentLine = null;
+// When true, new .term-line divs also get the .help-line class so the
+// hanging-indent CSS applies. Set just before help output is appended.
+var outputIsHelp = false;
+
+function ensureLine() {
+    if (!currentLine) {
+        currentLine = document.createElement('div');
+        currentLine.className = 'term-line';
+        if (outputIsHelp) currentLine.classList.add('help-line');
+        termOutput.appendChild(currentLine);
+    }
+    return currentLine;
+}
+
+function termAppend(text) {
+    // Split on \n but keep all segments (including trailing empties from \n\n).
+    var parts = text.split('\n');
+    for (var i = 0; i < parts.length; i++) {
+        var seg = parts[i];
+        if (seg.length > 0) {
+            var frag = ansiToHtml(seg);
+            if (frag) ensureLine().appendChild(frag);
+            else ensureLine().appendChild(document.createTextNode(seg));
+        } else {
+            // Empty segment between two \n's (e.g. blank line) — make sure
+            // a .term-line div exists so the blank line is visible.
+            ensureLine();
+        }
+        // Every segment except the last is followed by a \n in the source,
+        // so close the current line.
+        if (i < parts.length - 1) {
+            currentLine = null;
+        }
+    }
+    termScroll();
+}
+
+function runCommand(cmdText) {
+    if (!waitingForInput) {
+        // Echo the command line (new command)
+        termAppend(curPrompt + cmdText + '\n');
+    }
+
+    // Mark whether the server output that follows should be styled as
+    // help (hanging-indent). Matches 'help', 'help <cmd>', or '?'.
+    var isHelpCmd = /^\s*(help|\?)(\s|$)/i.test(cmdText);
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/command');
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.timeout = 120000;
+
+    termInput.disabled = true;
+    termInput.placeholder = 'Working...';
+    var dots = 0;
+    var busyTimer = setInterval(function() {
+        dots = (dots + 1) % 4;
+        termInput.placeholder = 'Working' + '.'.repeat(dots);
+    }, 500);
+
+    function clearBusy() {
+        clearInterval(busyTimer);
+        termInput.disabled = false;
+        termInput.placeholder = '';
+    }
+
+    xhr.onload = function() {
+        clearBusy();
+        if (xhr.status === 200) {
+            try {
+                var data = JSON.parse(xhr.responseText);
+                if (data.output) {
+                    outputIsHelp = isHelpCmd;
+                    termAppend(data.output);
+                    if (!data.output.endsWith('\n')) {
+                        termAppend('\n');
+                    }
+                    outputIsHelp = false;
+                }
+                if (data.waiting) {
+                    // Command is paused waiting for input
+                    waitingForInput = true;
+                    termPrompt.textContent = '> ';
+                    termPrompt.style.color = '#ffcc00';
+                    termPrompt.classList.add('waiting');
+                    termInput.placeholder = 'Type your answer and press Enter';
+                } else {
+                    waitingForInput = false;
+                    if (data.prompt) {
+                        curPrompt = data.prompt;
+                    }
+                    termPrompt.textContent = curPrompt;
+                    termPrompt.style.color = '#e94560';
+                    termPrompt.classList.remove('waiting');
+                    termInput.placeholder = '';
+                }
+            } catch(e) {
+                termAppend('Error parsing response: ' + e + '\n');
+            }
+        } else {
+            termAppend('Server error: ' + xhr.status + '\n');
+        }
+        termInput.focus();
+    };
+
+    xhr.onerror = function() {
+        clearBusy();
+        termAppend('Network error - could not reach server.\n');
+        termInput.focus();
+    };
+
+    xhr.ontimeout = function() {
+        clearBusy();
+        termAppend('Request timed out.\n');
+        termInput.focus();
+    };
+
+    xhr.send(JSON.stringify({cmd: cmdText}));
+}
+
+var fileInput = document.getElementById('fileInput');
+var pendingAction = 'shadow_load';
+
+function uploadFile(action) {
+    pendingAction = action;
+    fileInput.value = '';
+    fileInput.click();
+}
+
+fileInput.addEventListener('change', function() {
+    if (!fileInput.files.length) return;
+    var file = fileInput.files[0];
+    var formData = new FormData();
+    formData.append('file', file);
+    formData.append('action', pendingAction);
+
+    termAppend(curPrompt + pendingAction + ' ' + file.name + '\n');
+    termAppend('Uploading...\n');
+
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/command_upload');
+    xhr.timeout = 30000;
+    xhr.onload = function() {
+        if (xhr.status === 200) {
+            try {
+                var data = JSON.parse(xhr.responseText);
+                if (data.output) {
+                    termAppend(data.output);
+                    if (!data.output.endsWith('\n')) termAppend('\n');
+                }
+                if (data.prompt) {
+                    curPrompt = data.prompt;
+                    termPrompt.textContent = curPrompt;
+                }
+                waitingForInput = !!data.waiting;
+            } catch(e) {
+                termAppend('Error parsing response.\n');
+            }
+        } else {
+            termAppend('Upload error: ' + xhr.status + '\n');
+        }
+        termInput.focus();
+    };
+    xhr.onerror = function() { termAppend('Upload failed.\n'); termInput.focus(); };
+    xhr.send(formData);
+});
+
+function clearSuggestions() {
+    suggestionsBar.innerHTML = '';
+}
+
+function showSuggestions(items) {
+    suggestionsBar.innerHTML = '';
+    items.forEach(function(alias) {
+        var btn = document.createElement('button');
+        btn.className = 'suggestion-btn';
+        btn.textContent = alias;
+        btn.addEventListener('click', function(e) {
+            e.preventDefault();
+            if (waitingForInput) {
+                // Answering an input() prompt — just fill the alias
+                termInput.value = alias;
+            } else {
+                // Replace the last partial word with the suggestion
+                var parts = termInput.value.split(/\s+/);
+                if (parts.length > 1) {
+                    parts[parts.length - 1] = alias;
+                    termInput.value = parts.join(' ');
+                } else {
+                    termInput.value = alias;
+                }
+            }
+            clearSuggestions();
+            termInput.focus();
+        });
+        suggestionsBar.appendChild(btn);
+    });
+}
+
+function fetchSuggestions() {
+    var text = termInput.value;
+    if (!text && !waitingForInput) {
+        clearSuggestions();
+        return;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/command_complete');
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.timeout = 3000;
+    xhr.onload = function() {
+        if (xhr.status === 200) {
+            try {
+                var data = JSON.parse(xhr.responseText);
+                if (data.suggestions && data.suggestions.length > 0) {
+                    showSuggestions(data.suggestions);
+                } else {
+                    clearSuggestions();
+                }
+            } catch(e) { clearSuggestions(); }
+        }
+    };
+    xhr.onerror = function() { clearSuggestions(); };
+    xhr.send(JSON.stringify({text: text}));
+}
+
+termInput.addEventListener('input', function() {
+    // Debounce autocomplete requests
+    if (completeTimer) clearTimeout(completeTimer);
+    completeTimer = setTimeout(fetchSuggestions, 200);
+});
+
+termInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        var cmd = termInput.value;
+        termInput.value = '';
+        clearSuggestions();
+        if (cmd.trim() !== '') {
+            cmdHistory.push(cmd);
+        }
+        histIdx = cmdHistory.length;
+        runCommand(cmd);
+    } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (histIdx > 0) {
+            histIdx--;
+            termInput.value = cmdHistory[histIdx];
+        }
+    } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (histIdx < cmdHistory.length - 1) {
+            histIdx++;
+            termInput.value = cmdHistory[histIdx];
+        } else {
+            histIdx = cmdHistory.length;
+            termInput.value = '';
+        }
+    }
+});
+
+// Focus input on page load and when clicking terminal
+termInput.focus();
+document.getElementById('terminal').addEventListener('click', function() {
+    termInput.focus();
+});
+
+// Keep input visible when virtual keyboard opens/closes
+if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', function() {
+        termScroll();
+    });
+}
+termInput.addEventListener('focus', function() {
+    setTimeout(function() {
+        termScroll();
+    }, 300);
+});
+</script>
+{% endblock %}

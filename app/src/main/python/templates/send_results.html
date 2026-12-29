@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Email Results - {{ match.match_name }}{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>📧 Email Match Results</h2>
+    <p style="color: #888;">{{ match.match_name }} - {{ match.match_date }}</p>
+    <a href="{{ url_for('results') }}" class="btn secondary">← Back to Results</a>
+</div>
+
+<div class="card">
+    <h2>Email Setup</h2>
+    {% if email_configured %}
+    <p style="color: #4CAF50;">✅ Email configured: {{ email_user }}</p>
+    <p style="color: #888; font-size: 0.9em;">To change, enter new credentials below.</p>
+    {% else %}
+    <p style="color: #f44;">⚠ Email credentials not configured.</p>
+    <p style="color: #888; font-size: 0.9em;">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" style="color: #64B5F6;">App Password</a> (not your regular password).</p>
+    {% endif %}
+    <form method="POST" action="{{ url_for('set_email_config') }}" style="margin-top: 10px;">
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: end;">
+            <div>
+                <label style="display: block; color: #888; font-size: 0.85em;">Email Address</label>
+                <input type="email" name="email_user" value="{{ email_user }}" placeholder="your_email@gmail.com"
+                       style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 250px;">
+            </div>
+            <div>
+                <label style="display: block; color: #888; font-size: 0.85em;">App Password</label>
+                <input type="password" name="email_password" placeholder="App password"
+                       style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 200px;">
+            </div>
+            <button type="submit" class="btn secondary">Save</button>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <h2>Recipients ({{ recipients|length }})</h2>
+    {% if recipients %}
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th>Shooter</th>
+                <th>Email</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for alias, email in recipients %}
+            <tr>
+                <td>{{ alias }}</td>
+                <td>{{ email }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #f44;">No participants have email addresses.</p>
+    <p style="color: #888;">Use 'edit_shooter' in the CLI to add emails, or load a shadow registry with email addresses.</p>
+    {% endif %}
+</div>
+
+{% if recipients and results and email_configured %}
+<div class="card">
+    <h2>Send</h2>
+    <p>This will email overall standings (summary) in the email body, with full stage-by-stage results attached as a text file.</p>
+    <div id="send-confirm" style="display:none; background:#1a1a2e; padding:15px; border-radius:8px; border:2px solid #e94560; margin:10px 0;">
+        <p style="font-size:1.1em; margin-bottom:12px;">Send results to <strong style="color:#e94560;">{{ recipients|length }}</strong> recipient(s)?</p>
+        <div style="display:flex; gap:10px;">
+            <form method="POST" action="{{ url_for('send_results') }}" style="flex:1;">
+                <button type="submit" class="btn block">✅ Yes, Send</button>
+            </form>
+            <button class="btn secondary" style="flex:1;" onclick="document.getElementById('send-confirm').style.display='none'; document.getElementById('send-btn').style.display='block';">Cancel</button>
+        </div>
+    </div>
+    <button id="send-btn" class="btn" onclick="this.style.display='none'; document.getElementById('send-confirm').style.display='block';">
+        📧 Send to {{ recipients|length }} Recipient(s)
+    </button>
+</div>
+{% elif recipients and results and not email_configured %}
+<div class="card">
+    <h2>Send</h2>
+    <p style="color: #888;">Configure email credentials above before sending.</p>
+</div>
+{% endif %}
+
+{% if results %}
+<div class="card">
+    <h2>Preview - Email Body</h2>
+    <pre style="font-size: 0.8em; overflow-x: auto; background: #1a1a2e; padding: 10px; border-radius: 5px;">
+{%- for r in results %}
+{{ "%2d"|format(loop.index) }}. {{ "%-21s"|format(r.alias[:21]) }} {{ "%8.2f"|format(r.match_total_time) }}  M:{{ r.match_total_misses }}  P:{{ r.match_total_penalties }}
+{%- endfor %}
+    </pre>
+</div>
+{% endif %}
+{% endblock %}

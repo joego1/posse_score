@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Print Results - {{ match.match_name }}</title>
+    <style>
+        /* Screen styles */
+        body {
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            margin: 0;
+            padding: 10px;
+            background: #1a1a2e;
+            color: #eee;
+        }
+        
+        .no-print {
+            background: #16213e;
+            padding: 15px;
+            margin-bottom: 20px;
+            border-radius: 8px;
+        }
+        
+        .no-print h2 {
+            margin: 0 0 10px 0;
+            color: #e94560;
+        }
+        
+        .btn {
+            display: inline-block;
+            padding: 12px 24px;
+            background: #e94560;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            font-size: 16px;
+            cursor: pointer;
+            text-decoration: none;
+            margin: 5px;
+        }
+        
+        .btn:hover {
+            background: #ff6b6b;
+        }
+        
+        .btn.secondary {
+            background: #0f3460;
+        }
+        
+        .print-content {
+            background: white;
+            color: black;
+            padding: 10px;
+            font-size: 11px;
+            line-height: 1.3;
+            max-width: 300px;
+        }
+        
+        .print-content h1 {
+            font-size: 14px;
+            text-align: center;
+            margin: 0 0 5px 0;
+            border-bottom: 1px solid black;
+            padding-bottom: 5px;
+        }
+        
+        .print-content h2 {
+            font-size: 12px;
+            margin: 10px 0 5px 0;
+            border-bottom: 1px dashed black;
+        }
+        
+        .print-content table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 10px;
+        }
+        
+        .print-content th, .print-content td {
+            text-align: left;
+            padding: 2px 4px;
+        }
+        
+        .print-content th {
+            border-bottom: 1px solid black;
+        }
+        
+        .print-content .rank {
+            width: 25px;
+        }
+        
+        .print-content .time {
+            text-align: right;
+        }
+        
+        .print-content .num {
+            text-align: right;
+            width: 30px;
+        }
+        
+        .footer {
+            margin-top: 10px;
+            text-align: center;
+            border-top: 1px solid black;
+            padding-top: 5px;
+            font-size: 9px;
+        }
+        
+        /* Print styles - hide controls, optimize for thermal */
+        @media print {
+            body {
+                background: white;
+                color: black;
+                margin: 0;
+                padding: 0;
+            }
+            
+            .no-print {
+                display: none !important;
+            }
+            
+            .print-content {
+                max-width: none;
+                padding: 0;
+                font-size: 10px;
+            }
+            
+            @page {
+                size: 58mm auto;
+                margin: 2mm;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="no-print">
+        <h2>Print Match Results</h2>
+        
+        <p style="margin-bottom: 10px;">Print options:</p>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 15px;">
+            <button class="btn" onclick="window.print()">🖨️ Print (System Dialog)</button>
+            <a href="{{ url_for('share_print_file', mode=mode) }}" class="btn" style="background: #4a148c;">📤 Share to Print App</a>
+        </div>
+        
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a href="{{ url_for('print_results', mode='summary') }}" class="btn secondary">Summary</a>
+            <a href="{{ url_for('print_results', mode='full') }}" class="btn secondary">Full</a>
+            <a href="{{ url_for('download_print_file') }}" class="btn secondary">Download File</a>
+            <a href="{{ url_for('results') }}" class="btn secondary">← Back</a>
+        </div>
+        
+        <p style="margin-top: 15px; color: #888; font-size: 12px;">
+            <strong>Print:</strong> Opens system print dialog (USB, WiFi, Bluetooth printers).<br>
+            <strong>Share:</strong> Opens share menu — select RawBT or your thermal printer app.
+        </p>
+    </div>
+    
+    <div class="print-content">
+        <h1>{{ match.match_name }}</h1>
+        <div style="text-align: center;">{{ match.match_date }}</div>
+        
+        <h2>Overall Standings</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th class="rank">Rk</th>
+                    <th>Shooter</th>
+                    <th class="time">Total</th>
+                    <th class="num">M</th>
+                    <th class="num">P</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in results %}
+                <tr>
+                    <td class="rank">{{ loop.index }}</td>
+                    <td>{{ r.alias[:16] }}</td>
+                    <td class="time">{{ "%.2f"|format(r.match_total_time) }}</td>
+                    <td class="num">{{ r.match_total_misses }}</td>
+                    <td class="num">{{ r.match_total_penalties }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        
+        {% if mode == 'full' %}
+        {% for stage_info in stage_data %}
+        <h2>Stage {{ stage_info.stage.stage_number }}</h2>
+        <table>
+            <thead>
+                <tr>
+                    <th class="rank">Rk</th>
+                    <th>Shooter</th>
+                    <th class="time">Raw</th>
+                    <th class="time">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in stage_info.results %}
+                {% if r.score %}
+                <tr>
+                    <td class="rank">{{ loop.index }}</td>
+                    <td>{{ r.alias[:14] }}</td>
+                    <td class="time">
+                        {% if r.score.is_sdq %}SDQ
+                        {% elif r.score.is_dnf %}DNF
+                        {% else %}{{ "%.2f"|format(r.score.raw_time) }}{% endif %}
+                    </td>
+                    <td class="time">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endfor %}
+        {% endif %}
+        
+        {% if clean_shooters %}
+        <h2>Clean Shooters</h2>
+        <p style="font-size: 9px;">(No misses or penalties)</p>
+        {% for alias in clean_shooters %}
+        <div>• {{ alias }}</div>
+        {% endfor %}
+        {% endif %}
+        
+        <div class="footer">
+            Total: {{ results|length }} shooters<br>
+            Printed: {{ now }}
+        </div>
+    </div>
+</body>
+</html>

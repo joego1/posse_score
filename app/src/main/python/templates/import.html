@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Import CSV{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>Import CSV</h2>
+    
+    <form method="post" enctype="multipart/form-data">
+        <label>CSV File (upload):</label>
+        <input type="file" name="file" accept=".csv">
+        
+        <label>Match Name (optional):</label>
+        <input type="text" name="match_name" placeholder="Leave blank to use filename">
+        
+        <br><br>
+        <button type="submit" class="btn block">Import</button>
+    </form>
+</div>
+
+{% if usb_files %}
+<div class="card">
+    <h2>USB Device Files</h2>
+    <p style="color: #888; font-size: 0.9em;">Found {{ usb_files|length }} CSV file(s) on USB devices</p>
+    
+    {% for f in usb_files %}
+    <form method="post" style="margin: 8px 0;">
+        <input type="hidden" name="usb_file" value="{{ f.path }}">
+        <div style="display: flex; gap: 10px; align-items: center;">
+            <button type="submit" class="btn small" style="flex-shrink: 0;">Import</button>
+            <div style="flex: 1; overflow: hidden;">
+                <div style="font-weight: bold; color: #e94560;">{{ f.name }}</div>
+                <div style="font-size: 0.8em; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ f.path }} ({{ f.size_kb }} KB)</div>
+            </div>
+        </div>
+    </form>
+    {% endfor %}
+</div>
+{% else %}
+<div class="card">
+    <h2>USB Device Files</h2>
+    <p style="color: #888;">No CSV files found on USB devices. Insert a USB drive with your CSV export.</p>
+</div>
+{% endif %}
+
+<div class="card">
+    <a href="{{ url_for('index') }}" class="btn secondary block">Cancel</a>
+</div>
+{% endblock %}

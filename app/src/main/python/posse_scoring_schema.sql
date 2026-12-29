@@ -1,0 +1,290 @@
+-- Posse Match Scoring Database Schema
+-- SQLite database for scoring cowboy action matches
+-- Compatible with Android and desktop Python
+
+-- ============================================
+-- MATCHES
+-- ============================================
+
+CREATE TABLE matches (
+    match_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_name TEXT NOT NULL,
+    match_date TEXT NOT NULL,
+    location TEXT,
+    match_director TEXT,
+    contact_email TEXT,
+    contact_phone TEXT,
+    num_stages INTEGER,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================
+-- SHOOTERS
+-- ============================================
+
+CREATE TABLE shooters (
+    shooter_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alias TEXT NOT NULL UNIQUE,
+    full_name TEXT,
+    sass_number TEXT,
+    category TEXT,
+    email TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Index for fast alias lookups
+CREATE INDEX idx_shooters_alias ON shooters(alias COLLATE NOCASE);
+
+-- ============================================
+-- MATCH SHOOTERS (Many-to-Many)
+-- ============================================
+
+CREATE TABLE match_shooters (
+    match_shooter_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    shooter_id INTEGER NOT NULL,
+    posse_number INTEGER DEFAULT 1,
+    shooting_order INTEGER,
+    match_total_time REAL DEFAULT 0,
+    match_total_misses INTEGER DEFAULT 0,
+    match_total_penalties INTEGER DEFAULT 0,
+    is_mdq BOOLEAN DEFAULT 0,
+    mdq_stage INTEGER,
+    mdq_reason TEXT,
+    mdq_by TEXT,
+    FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE,
+    FOREIGN KEY (shooter_id) REFERENCES shooters(shooter_id) ON DELETE CASCADE,
+    UNIQUE(match_id, shooter_id)
+);
+
+CREATE INDEX idx_match_shooters_match ON match_shooters(match_id);
+CREATE INDEX idx_match_shooters_posse ON match_shooters(match_id, posse_number);
+
+-- ============================================
+-- STAGES
+-- ============================================
+
+CREATE TABLE stages (
+    stage_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    stage_number INTEGER NOT NULL,
+    stage_name TEXT NOT NULL,
+    num_shots INTEGER DEFAULT 24,
+    description TEXT,
+    FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE,
+    UNIQUE(match_id, stage_number)
+);
+
+CREATE INDEX idx_stages_match ON stages(match_id);
+
+-- ============================================
+-- STAGE SCORES
+-- ============================================
+
+CREATE TABLE stage_scores (
+    score_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    shooter_id INTEGER NOT NULL,
+    stage_id INTEGER NOT NULL,
+    raw_time REAL,
+    misses INTEGER DEFAULT 0,
+    penalties INTEGER DEFAULT 0,
+    bonus INTEGER DEFAULT 0,
+    stage_total REAL,
+    is_sdq BOOLEAN DEFAULT 0,
+    is_dnf BOOLEAN DEFAULT 0,
+    notes TEXT,
+    edit_count INTEGER DEFAULT 0,
+    scored_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE,
+    FOREIGN KEY (shooter_id) REFERENCES shooters(shooter_id) ON DELETE CASCADE,
+    FOREIGN KEY (stage_id) REFERENCES stages(stage_id) ON DELETE CASCADE,
+    UNIQUE(match_id, shooter_id, stage_id)
+);
+
+CREATE INDEX idx_scores_match ON stage_scores(match_id);
+CREATE INDEX idx_scores_shooter ON stage_scores(shooter_id);
+CREATE INDEX idx_scores_stage ON stage_scores(stage_id);
+
+-- ============================================
+-- POSSES
+-- ============================================
+
+CREATE TABLE posses (
+    posse_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL,
+    posse_number INTEGER NOT NULL,
+    posse_name TEXT,
+    posse_leader TEXT,
+    assistant_leader TEXT,
+    FOREIGN KEY (match_id) REFERENCES matches(match_id) ON DELETE CASCADE,
+    UNIQUE(match_id, posse_number)
+);
+
+-- ============================================
+-- CUSTOM CATEGORIES
+-- ============================================
+
+CREATE TABLE custom_categories (
+    category_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_name TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================
+-- VIEWS FOR COMMON QUERIES
+-- ============================================
+
+-- Complete shooter scores for a match
+CREATE VIEW v_match_results AS
+SELECT 
+    m.match_id,
+    m.match_name,
+    m.match_date,
+    s.shooter_id,
+    s.alias,
+    s.full_name,
+    s.category,
+    ms.posse_number,
+    ms.shooting_order,
+    ms.match_total_time,
+    ms.match_total_misses,
+    ms.match_total_penalties
+FROM matches m
+JOIN match_shooters ms ON m.match_id = ms.match_id
+JOIN shooters s ON ms.shooter_id = s.shooter_id
+ORDER BY ms.match_total_time;
+
+-- Stage results
+CREATE VIEW v_stage_results AS
+SELECT 
+    st.match_id,
+    st.stage_number,
+    st.stage_name,
+    s.shooter_id,
+    s.alias,
+    sc.raw_time,
+    sc.misses,
+    sc.penalties,
+    sc.bonus,
+    sc.stage_total,
+    sc.is_sdq,
+    sc.is_dnf
+FROM stages st
+JOIN stage_scores sc ON st.stage_id = sc.stage_id
+JOIN shooters s ON sc.shooter_id = s.shooter_id
+ORDER BY st.stage_number, sc.stage_total;
+
+-- Posse roster
+CREATE VIEW v_posse_roster AS
+SELECT 
+    m.match_id,
+    m.match_name,
+    ms.posse_number,
+    s.shooter_id,
+    s.alias,
+    s.full_name,
+    ms.shooting_order
+FROM matches m
+JOIN match_shooters ms ON m.match_id = ms.match_id
+JOIN shooters s ON ms.shooter_id = s.shooter_id
+ORDER BY ms.posse_number, ms.shooting_order;
+
+-- ============================================
+-- TRIGGERS FOR AUTO-UPDATING TOTALS
+-- ============================================
+
+-- Update match totals when stage score is inserted
+CREATE TRIGGER update_match_totals_insert
+AFTER INSERT ON stage_scores
+BEGIN
+    UPDATE match_shooters
+    SET 
+        match_total_time = (
+            SELECT COALESCE(SUM(stage_total), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        ),
+        match_total_misses = (
+            SELECT COALESCE(SUM(misses), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        ),
+        match_total_penalties = (
+            SELECT COALESCE(SUM(penalties), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        )
+    WHERE match_id = NEW.match_id 
+      AND shooter_id = NEW.shooter_id;
+END;
+
+-- Update match totals when stage score is updated
+CREATE TRIGGER update_match_totals_update
+AFTER UPDATE ON stage_scores
+BEGIN
+    UPDATE match_shooters
+    SET 
+        match_total_time = (
+            SELECT COALESCE(SUM(stage_total), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        ),
+        match_total_misses = (
+            SELECT COALESCE(SUM(misses), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        ),
+        match_total_penalties = (
+            SELECT COALESCE(SUM(penalties), 0)
+            FROM stage_scores
+            WHERE match_id = NEW.match_id 
+              AND shooter_id = NEW.shooter_id
+        )
+    WHERE match_id = NEW.match_id 
+      AND shooter_id = NEW.shooter_id;
+END;
+
+-- Calculate stage total automatically
+-- Note: SQLite BEFORE triggers with NEW updates have limitations
+-- We'll calculate in application code instead for reliability
+
+-- ============================================
+-- METADATA
+-- ============================================
+
+CREATE TABLE database_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+INSERT INTO database_metadata (key, value) VALUES 
+    ('schema_version', '1.0'),
+    ('created_date', datetime('now')),
+    ('app_name', 'Posse Match Scoring');
+
+-- ============================================
+-- SHADOW SHOOTERS (Persistent Shooter Registry)
+-- ============================================
+-- This table stores shooter data that persists even when all matches are deleted.
+-- Used for autocomplete when adding shooters to new matches.
+
+CREATE TABLE shadow_shooters (
+    shadow_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alias TEXT NOT NULL UNIQUE,
+    full_name TEXT,
+    sass_number TEXT,
+    category TEXT,
+    email TEXT,
+    last_match_date TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_shadow_shooters_alias ON shadow_shooters(alias COLLATE NOCASE);

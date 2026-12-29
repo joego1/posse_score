@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Posse Score - Matches{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>Select Match</h2>
+    
+    {% if matches %}
+    <table>
+        <thead>
+            <tr>
+                <th>Match</th>
+                <th>Date</th>
+                <th>Stages</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for m in matches %}
+            <tr class="shooter-row" onclick="location.href='{{ url_for('select_match', match_id=m.match_id) }}'">
+                <td>{{ m.match_name }}</td>
+                <td>{{ m.match_date }}</td>
+                <td>{{ m.num_stages }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No matches found. Import a CSV or initialize the database.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>Your Name (for audit trail)</h2>
+    <form method="post" action="{{ url_for('set_scorer') }}" style="display: flex; gap: 10px;">
+        <input type="text" name="name" placeholder="Enter your name" value="{{ state.scorer_name or '' }}" style="flex: 1;">
+        <button type="submit" class="btn small">Set</button>
+    </form>
+    <p style="color: #888; font-size: 0.8em; margin-top: 5px;">
+        This identifies who entered scores (helps resolve conflicts)
+    </p>
+</div>
+
+<div class="card">
+    <h2>Start New Match</h2>
+    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+        <a href="{{ url_for('create_match') }}" class="btn" style="flex: 1;">Create Match</a>
+        <a href="{{ url_for('import_csv') }}" class="btn secondary" style="flex: 1;">Import CSV</a>
+    </div>
+    <p style="color: #888; font-size: 0.8em; margin-top: 10px;">
+        Create a new match manually, or import from CSV
+    </p>
+</div>
+
+<div class="card">
+    <h2>📡 Multi-Tablet Sync</h2>
+    <a href="{{ url_for('sync_dashboard') }}" class="btn secondary" style="width: 100%;">Sync Dashboard</a>
+    <p style="color: #888; font-size: 0.8em; margin-top: 5px;">
+        Set up master/slave roles, distribute match data, and merge scores
+    </p>
+</div>
+
+<div class="card">
+    <a href="{{ url_for('init_db') }}" class="btn secondary small">Reset Database</a>
+</div>
+{% endblock %}

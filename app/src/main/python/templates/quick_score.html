@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Score - {{ shooter.alias }}{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2 style="text-align: center;">{{ shooter.alias }}</h2>
+    <p style="text-align: center; color: #888;">Stage {{ state.current_stage }} | Posse {{ state.current_posse }}</p>
+    
+    <form method="post" action="{{ url_for('score') }}">
+        <input type="hidden" name="shooter_id" value="{{ shooter.shooter_id }}">
+        
+        <label>Raw Time:</label>
+        <input type="text" name="raw_time" placeholder="2532 = 25.32" 
+               inputmode="decimal" autocomplete="off" autofocus required
+               style="font-size: 1.5em; text-align: center;">
+        
+        <div class="score-input-row">
+            <div style="flex: 1; text-align: center;">
+                <label>Misses</label>
+                <input type="text" name="misses" placeholder="0" inputmode="numeric" style="text-align: center;">
+            </div>
+            <div style="flex: 1; text-align: center;">
+                <label>Procedurals</label>
+                <input type="text" name="penalties" placeholder="0" inputmode="numeric" style="text-align: center;">
+            </div>
+            <div style="flex: 1; text-align: center;">
+                <label>Bonus</label>
+                <input type="text" name="bonus" placeholder="0" inputmode="numeric" style="text-align: center;">
+            </div>
+        </div>
+        
+        <br>
+        <button type="submit" class="btn block" style="font-size: 1.2em; padding: 15px;">
+            ✓ Score & Next
+        </button>
+    </form>
+    
+    <div class="quick-buttons" style="margin-top: 15px;">
+        <form method="post" action="{{ url_for('score') }}" style="flex: 1;">
+            <input type="hidden" name="shooter_id" value="{{ shooter.shooter_id }}">
+            <input type="hidden" name="raw_time" value="SDQ">
+            <button type="submit" class="btn block" style="background: #b71c1c;">SDQ</button>
+        </form>
+        <form method="post" action="{{ url_for('score') }}" style="flex: 1;">
+            <input type="hidden" name="shooter_id" value="{{ shooter.shooter_id }}">
+            <input type="hidden" name="raw_time" value="DNF">
+            <button type="submit" class="btn block" style="background: #e65100;">DNF</button>
+        </form>
+    </div>
+</div>
+
+<div class="card">
+    <a href="{{ url_for('scoring') }}" class="btn secondary block">Cancel</a>
+</div>
+{% endblock %}

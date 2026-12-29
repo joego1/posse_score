@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Stage {{ stage.stage_number }} Results{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>Stage {{ stage.stage_number }}: {{ stage.stage_name or '' }}</h2>
+    <p style="color: #888;">{{ match.match_name }}</p>
+    
+    <a href="{{ url_for('results') }}" class="btn small secondary">← Back to Overall</a>
+</div>
+
+<div class="card">
+    <table class="results-table">
+        <thead>
+            <tr>
+                <th>Rk</th>
+                <th>Shooter</th>
+                <th>Raw</th>
+                <th>M</th>
+                <th>P</th>
+                <th>B</th>
+                <th>Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in results %}
+            <tr>
+                <td>{{ loop.index }}</td>
+                <td>{{ r.alias }}</td>
+                {% if r.score %}
+                    {% if r.score.is_sdq %}
+                    <td colspan="4" style="color: #e94560;">SDQ</td>
+                    <td style="color: #e94560;">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% elif r.score.is_dnf %}
+                    <td colspan="4" style="color: #ff9800;">DNF</td>
+                    <td style="color: #ff9800;">{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% else %}
+                    <td>{{ "%.2f"|format(r.score.raw_time) }}</td>
+                    <td>{{ r.score.misses }}</td>
+                    <td>{{ r.score.penalties }}</td>
+                    <td>{{ r.score.bonus }}</td>
+                    <td>{{ "%.2f"|format(r.score.stage_total) }}</td>
+                    {% endif %}
+                {% else %}
+                <td colspan="5" style="color: #888;">Not scored</td>
+                {% endif %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
