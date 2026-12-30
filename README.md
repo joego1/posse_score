@@ -65,6 +65,54 @@ cp posse_score/templates/*.html posse_score_standalone/app/src/main/python/templ
 
 Then rebuild in Android Studio.
 
+## Live Sync (multiple tablets, one match)
+
+Posse Score can run across several tablets at one match. Each tablet scores
+its own posse offline; a single **master** collects every score, runs audit
+rules, and serves a public scoreboard.
+
+### Roles
+
+A tablet is one of three roles (set on the Sync page):
+
+- **off** — plain single-tablet scoring. Nothing is queued, no threads start.
+  This is the default and behaves exactly like the original app.
+- **slave** — scores locally and pushes each event to the master's outbox
+  drainer. If the master is unreachable, events stay queued (and are backed up
+  to disk) until it returns.
+- **master** — the collector. Ingests events from all slaves, flags conflicts
+  (e.g. the same shooter+stage scored by two devices), and serves the display.
+
+### Running the master on a laptop
+
+```bash
+python app/src/main/python/run_master.py --port 5000 --match "Fall Classic"
+```
+
+Then open these on the WiFi:
+
+- `http://<laptop-ip>:5000/collector` — master audit dashboard
+- `http://<laptop-ip>:5000/display`   — public read-only scoreboard
+- `http://<laptop-ip>:5000/sync`      — role + seed controls
+
+### Public display
+
+`/display` is a big-print, auto-refreshing (10 s) scoreboard anyone on the
+WiFi can open — no login. A search box filters by alias. `?show_flags=off`
+(or the master setting `display_show_flags=off`) hides the "under review"
+badges. Per-shooter stage breakdown lives at `/display/shooter/<ALIAS>`.
+
+### Loading the match onto slaves
+
+Before scoring, each slave pulls the match database from the master using
+**Load Seed from Master** on the Sync page (enter the master's IP). The same
+IP also powers live sync, so you only type it once.
+
+### Diagnostics
+
+The Sync page has a **Run Diagnostics** button (and `python -m sync_diag`)
+that checks DB access, outbox backlog, master reachability, and clock skew.
+
 ## Notes
 
 - The database (`posse_scoring.db`) is stored in the app's private storage

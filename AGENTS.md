@@ -37,3 +37,30 @@ machine, so this project now builds fully self-contained from this directory.
 
 ## Code Style
 - Python: camelCase functions, PascalCase classes, 4-space indent, no type hints
+
+## Live sync architecture
+- `tablet_sync.py` — slave outbox drainer (`drain_once`, `start_worker`),
+  `_post_batch` is the single HTTP transport seam (monkeypatch it in tests).
+  `start_worker` is a no-op unless `live_sync_mode == 'slave'`.
+- `collector.py` — Flask blueprint: `POST /collect/events` (idempotent batch
+  ingest, audits *before* applying), `/collect/ping|heartbeat|status`,
+  `/collector` dashboard, `/collector/resolve`.
+- `audit_rules.py` — pure functions `evaluate(event, ctx)`; no DB, no Flask.
+  Rules: `duplicate_score`, `unknown_shooter`, `unknown_stage`,
+  `implausible_time`, `recent_edit`.
+- `sync_diag.py` — layered connectivity diagnostics (`run_diag`).
+- `run_master.py` — laptop launcher for the master collector.
+- Display routes live in `web_server.py`: `/display`, `/display/shooter/<alias>`,
+  `POST /display/config`. Templates `display.html` / `display_shooter.html`
+  are standalone (no base.html) for kiosk use.
+- Settings keys: `live_sync_mode` (off|slave|master), `master_url`,
+  `device_id`, `device_role`, `display_show_flags`.
+
+### Tests
+- `pytest` from the repo root (uses `.venv`). `tests/conftest.py` puts
+  `app/src/main/python` on `sys.path`.
+- `test_collector_ingest.py` stubs `sys.modules['web_server']`; tests that need
+  the real app must `sys.modules.pop('web_server')` + reimport (see
+  `test_display.py::_client`).
+- `test_e2e_sync.py` wires a slave to a master in-process by monkeypatching
+  `tablet_sync._post_batch` to POST into the master's Flask test client.
