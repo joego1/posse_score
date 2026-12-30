@@ -150,5 +150,14 @@ def start_server(port=5000):
     # Mark server as running so start_web/web_status report correctly
     web_server._server_running = True
 
+    # Start the live-sync drain worker if this tablet is a slave.
+    # start_worker() is a no-op unless live_sync_mode == 'slave' (decision #11),
+    # so a one-posse tablet starts no thread and behaves exactly as before.
+    try:
+        import tablet_sync
+        tablet_sync.start_worker(lambda: web_server.get_db(), interval=10)
+    except Exception:
+        pass
+
     # Run Flask (this blocks, so it's called from a background thread in Java)
     web_server.app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False, threaded=True)

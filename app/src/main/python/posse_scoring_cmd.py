@@ -50,6 +50,14 @@ class PosseScoringShell(cmd.Cmd):
         self.current_posse = nav['posse']
         self.current_shooter_id = nav['shooter_id']
         self.current_shooter_alias = nav['shooter_alias']
+        # Start the live-sync drain worker if this device is a slave.
+        # start_worker() is a no-op unless live_sync_mode == 'slave' and
+        # guards against a second start, so this is safe to call always.
+        try:
+            import tablet_sync
+            tablet_sync.start_worker(lambda: self.db, interval=10)
+        except Exception:
+            pass
 
     def do_auto_decimal(self, arg):
         """
@@ -4269,6 +4277,75 @@ class PosseScoringShell(cmd.Cmd):
         """Alias for auto_advance: aa [on|off]"""
         return self.do_auto_advance(arg)
 
+    # ------------------------------------------------------------------
+    # LIVE SYNC (multi-tablet) — see .hermes/plans/...multi-tablet...
+    # ------------------------------------------------------------------
+    def do_mode(self, arg):
+        """
+        mode [off|slave|master]   Show or set this device's live-sync mode.
+        'off'    = standalone (default): no sync, no worker thread.
+        'slave'  = this tablet queues scores and drains them to a master.
+        'master' = this device collects from slaves (role=master, mode=off).
+        With no argument, prints the current role, mode, master URL and name.
+        """
+        arg = (arg or '').strip().lower()
+        if arg in ('off', 'slave'):
+            self.db.setSetting('live_sync_mode', arg)
+            self.db.setDeviceRole('slave' if arg == 'slave' else 'standalone')
+            print(f"live_sync_mode = {arg}")
+            if arg == 'slave':
+                import tablet_sync
+                tablet_sync.start_worker(lambda: self.db, interval=10)
+        elif arg == 'master':
+            self.db.setDeviceRole('master')
+            self.db.setSetting('live_sync_mode', 'off')
+            print("role = master (collector). Start the master with the web app "
+                  "or run_master.py.")
+        elif not arg:
+            print(f"role={self.db.getDeviceRole() or 'standalone'}  "
+                  f"live_sync_mode={self.db.getSetting('live_sync_mode') or 'off'}  "
+                  f"master_url={self.db.getMasterUrl() or '(unset)'}  "
+                  f"name={self.db.getDeviceName()}")
+        else:
+            print("usage: mode [off|slave|master]")
+
+    def do_master(self, arg):
+        """
+        master <url>   Set the master collector URL (e.g. http://192.168.0.200:5000).
+        Blank clears it.
+        """
+        self.db.setMasterUrl((arg or '').strip())
+        print(f"master_url = {self.db.getMasterUrl() or '(cleared)'}")
+
+    def do_name(self, arg):
+        """
+        name <label>   Set this device's friendly name (shown on the master).
+        With no argument, prints the current name.
+        """
+        if (arg or '').strip():
+            self.db.setDeviceName(arg.strip())
+        print(f"device_name = {self.db.getDeviceName()}")
+
+    def do_ping(self, arg):
+        """
+        ping   One-shot reachability check against the master (~3s timeout).
+        Prints REACHABLE with round-trip time, or UNREACHABLE with the error.
+        """
+        import tablet_sync
+        ok = tablet_sync.ping_once(lambda: self.db)
+        st = tablet_sync.get_state()
+        if ok:
+            print(f"master REACHABLE  rtt {st.get('ping_ms')}ms")
+        else:
+            print(f"master UNREACHABLE  {st.get('last_ping_err') or '(no error)'}")
+
+    def do_diag(self, arg):
+        """
+        diag   Run the comms diagnostic report (works on master and slave).
+        """
+        import sync_diag
+        print(sync_diag.run_diag(db_getter=lambda: self.db).as_text())
+
     def do_help(self, arg):
         """
         Show command help. Usage: help [command]
@@ -4341,6 +4418,13 @@ class PosseScoringShell(cmd.Cmd):
                 ("fetch_seed <ip> [port]",  "Download seed from master (slave)"),
                 ("send_scores <ip> [port]", "Upload scores to master (slave)"),
                 ("pull_scores <ip> [port]", "Download & merge from slave (master)"),
+            ]),
+            ("LIVE SYNC (multi-tablet)", [
+                ("mode [off|slave|master]", "Show/set this device's sync mode"),
+                ("master <url>",            "Set master collector URL (blank clears)"),
+                ("name <label>",            "Set this device's friendly name"),
+                ("ping",                    "One-shot reachability check to master"),
+                ("diag",                    "Comms diagnostic report (master/slave)"),
             ]),
             ("SHOOTER MANAGEMENT", [
                 ("add_shooter, as <alias>",    "Add shooter to posse (Tab=autocomplete)"),
