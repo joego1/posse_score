@@ -1,114 +1,133 @@
+{#- Public LIVE FEED — parrots each inbound event exactly as a slave sent it.
+    Annotated with the source device + the master's receive time. No aggregation. -#}
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="refresh" content="10">
-    <title>{{ match.match_name if match else 'Posse Score' }} — Live Results</title>
-    <style>
-        * { box-sizing: border-box; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            margin: 0; padding: 0; background: #1a1a2e; color: #eee;
-        }
-        header {
-            background: #16213e; padding: 14px 18px;
-            display: flex; justify-content: space-between; align-items: baseline;
-            position: sticky; top: 0; z-index: 10; flex-wrap: wrap; gap: 8px;
-        }
-        header h1 { margin: 0; font-size: 1.6em; color: #e94560; }
-        header .sub { color: #888; font-size: 0.9em; }
-        .wrap { max-width: 1100px; margin: 0 auto; padding: 12px; }
-        .search { margin: 12px 0; }
-        .search input {
-            width: 100%; padding: 14px; font-size: 1.2em;
-            background: #0f3460; color: #eee; border: 1px solid #0f3460;
-            border-radius: 8px;
-        }
-        table { width: 100%; border-collapse: collapse; font-size: 1.25em; }
-        th, td { padding: 14px 12px; text-align: left; border-bottom: 1px solid #0f3460; }
-        th { background: #0f3460; color: #e94560; font-size: 0.85em;
-             text-transform: uppercase; letter-spacing: 0.05em; }
-        td.num { text-align: right; font-variant-numeric: tabular-nums; }
-        td.rank { color: #e94560; font-weight: bold; }
-        tr:nth-child(even) { background: rgba(15,52,96,0.35); }
-        a.alias { color: #eee; text-decoration: none; font-weight: bold; }
-        a.alias:hover { color: #e94560; }
-        .badge {
-            display: inline-block; margin-left: 8px; padding: 2px 10px;
-            border-radius: 10px; font-size: 0.62em; vertical-align: middle;
-            background: #e65100; color: #fff; font-weight: bold;
-        }
-        .badge.detail { background: #b71c1c; font-size: 0.55em; }
-        .empty { text-align: center; color: #888; padding: 40px 0; font-size: 1.1em; }
-        .foot { text-align: center; color: #555; font-size: 0.8em; padding: 20px 0; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if match %}{{ match.match_name }} — {% endif %}Live Feed</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f1115; color: #e8e8e8;
+         font-family: ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+  header { padding: 14px 20px; background: #161922; border-bottom: 2px solid #262b38;
+           position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap;
+           align-items: baseline; gap: 8px 18px; }
+  header h1 { margin: 0; font-size: 1.6rem; letter-spacing: 0.5px; }
+  header .meta { color: #8b93a7; font-size: 0.95rem; }
+  header .spacer { flex: 1; }
+  #filter { background: #0f1115; border: 1px solid #2c3346; color: #e8e8e8;
+            padding: 8px 10px; border-radius: 6px; font-size: 1rem; font-family: inherit; }
+  #live-dot { color: #4CAF50; }
+  main { padding: 0 20px 40px; }
+  table { width: 100%; border-collapse: collapse; font-size: 1.5rem; }
+  thead th { position: sticky; top: 92px; background: #12141b; text-align: left;
+             padding: 10px 12px; font-size: 0.8rem; text-transform: uppercase;
+             letter-spacing: 1px; color: #8b93a7; border-bottom: 2px solid #262b38; }
+  tbody td { padding: 12px; border-bottom: 1px solid #1c2029; vertical-align: middle; }
+  tbody tr:nth-child(even) { background: #12141b; }
+  tbody tr.recent { background: #14321f; }         /* arrived in last 15s */
+  .dev { display: inline-block; padding: 3px 10px; border-radius: 999px;
+         font-weight: 700; font-size: 1.05rem; color: #0b0d12; }
+  .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .raw { font-weight: 700; }
+  .flag { color: #ff5252; font-weight: 700; font-size: 0.72rem;
+          display: block; letter-spacing: 1px; }
+  .flag.sdq { color: #ffb300; }
+  .src { color: #5c6478; font-size: 0.72rem; text-transform: uppercase;
+         letter-spacing: 1px; }
+  .muted { color: #5c6478; }
+  .empty { padding: 70px 20px; text-align: center; color: #8b93a7; font-size: 1.6rem; }
+  .legend { margin-top: 20px; color: #8b93a7; font-size: 0.9rem;
+            display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .legend .dev { font-size: 0.85rem; }
+</style>
 </head>
 <body>
-    <header>
-        <h1>🏆 {{ match.match_name if match else 'No match selected' }}</h1>
-        <div class="sub">
-            {% if match %}{{ match.match_date or '' }} &middot; {% endif %}
-            Live results &middot; refreshes every 10s
-        </div>
-    </header>
-    <div class="wrap">
-        {% if not match or not results %}
-        <div class="empty">No scores yet. Results appear here as shooters finish.</div>
-        {% else %}
-        <div class="search">
-            <input type="text" id="filter" placeholder="🔍 Search shooter…" autocomplete="off">
-        </div>
-        <table id="scores">
-            <thead>
-                <tr>
-                    <th>#</th>
-                    <th>Shooter</th>
-                    <th>Cat</th>
-                    <th>Posse</th>
-                    <th class="num">Time</th>
-                    <th class="num">Miss</th>
-                    <th class="num">Pen</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for r in results %}
-                <tr data-alias="{{ r.alias|lower }}">
-                    <td class="rank">{{ loop.index }}</td>
-                    <td>
-                        <a class="alias" href="{{ url_for('display_shooter', alias=r.alias) }}">{{ r.alias }}</a>
-                        {% if r.alias in flagged %}
-                        <span class="badge">under review ⚠</span>
-                        {% if show_flags == 'details' and flag_details.get(r.alias) %}
-                        <span class="badge detail">{{ flag_details[r.alias]|join('; ') }}</span>
-                        {% endif %}
-                        {% endif %}
-                    </td>
-                    <td>{{ r.category or '' }}</td>
-                    <td>{{ r.posse_number }}</td>
-                    <td class="num">{{ '%.2f'|format(r.match_total_time) if r.match_total_time is not none else '—' }}</td>
-                    <td class="num">{{ r.match_total_misses if r.match_total_misses is not none else 0 }}</td>
-                    <td class="num">{{ r.match_total_penalties if r.match_total_penalties is not none else 0 }}</td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        {% endif %}
-        <div class="foot">Posse Score — public display</div>
-    </div>
-    <script>
-    (function() {
-        var box = document.getElementById('filter');
-        if (!box) return;
-        box.addEventListener('input', function() {
-            var q = box.value.trim().toLowerCase();
-            var rows = document.querySelectorAll('#scores tbody tr');
-            rows.forEach(function(tr) {
-                var hit = !q || tr.getAttribute('data-alias').indexOf(q) !== -1;
-                tr.style.display = hit ? '' : 'none';
-            });
-        });
-    })();
-    </script>
+<header>
+  <h1>{% if match %}{{ match.match_name }}{% else %}Posse Score{% endif %}</h1>
+  <span class="meta"><span id="live-dot">&#9679;</span> LIVE FEED &mdash;
+    {{ feed|length }} event{% if feed|length != 1 %}s{% endif %} &middot; refreshes every 5s</span>
+  <span class="spacer"></span>
+  <input id="filter" type="text" placeholder="filter shooter / device&hellip;" autocomplete="off">
+</header>
+<main>
+{% if feed %}
+<table id="feed">
+  <thead>
+    <tr>
+      <th>Time</th>
+      <th class="num">Posse</th>
+      <th>Shooter</th>
+      <th>Device</th>
+      <th class="num">Stg</th>
+      <th class="num">Raw</th>
+      <th class="num">Miss</th>
+      <th class="num">Pen</th>
+      <th class="num">Bon</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for e in feed %}
+    {% set label = e.device_label or '?' %}
+    <tr data-epoch="{{ e.epoch or '' }}"
+        data-text="{{ (e.alias or '')|lower }} {{ label|lower }}">
+      <td class="num muted">{{ e.clock or '—' }}</td>
+      <td class="num">{{ e.posse_number if e.posse_number is not none else '—' }}</td>
+      <td>{{ e.alias or '—' }}
+        {%- if e.is_sdq %}<span class="flag sdq">SDQ</span>
+        {%- elif e.is_dnf %}<span class="flag sdq">DNF</span>
+        {%- elif e.kind == 'mdq' %}<span class="flag sdq">MDQ</span>{% endif %}
+        {%- if show_flags != 'off' and e.flag %}<span class="flag">UNDER REVIEW{% if e.flag_count > 1 %} &times;{{ e.flag_count }}{% endif %}{% if show_flags == 'details' %} <span class="muted">— {{ e.flag }}</span>{% endif %}</span>{% endif %}
+      </td>
+      <td><span class="dev" style="background: {{ device_color.get(label, '#607d8b') }};">{{ label }}</span>
+        {%- if e.src == 'local' %} <span class="src">local</span>{% endif %}</td>
+      <td class="num">{{ e.stage_number if e.stage_number is not none else '—' }}</td>
+      <td class="num raw">{% if e.raw_time is not none %}{{ '%.2f'|format(e.raw_time|float) }}{% else %}—{% endif %}</td>
+      <td class="num">{{ e.misses if e.misses is not none else '—' }}</td>
+      <td class="num">{{ e.penalties if e.penalties is not none else '—' }}</td>
+      <td class="num">{{ e.bonus if e.bonus is not none else '—' }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty">Waiting for the first score from a tablet&hellip;</div>
+{% endif %}
+{% if device_color %}
+<div class="legend">
+  <span>Devices seen:</span>
+  {% for name, col in device_color.items() %}
+  <span class="dev" style="background: {{ col }};">{{ name }}</span>
+  {% endfor %}
+</div>
+{% endif %}
+</main>
+<script>
+  // Client-side filter by shooter / device.
+  var f = document.getElementById('filter');
+  if (f) {
+    f.addEventListener('input', function () {
+      var q = this.value.trim().toLowerCase();
+      document.querySelectorAll('#feed tbody tr').forEach(function (tr) {
+        tr.style.display = (!q || tr.dataset.text.indexOf(q) !== -1) ? '' : 'none';
+      });
+    });
+  }
+  // Flash rows that arrived in the last 15 seconds so recent entries stand out.
+  var now = Math.floor(Date.now() / 1000);
+  document.querySelectorAll('#feed tbody tr').forEach(function (tr) {
+    var ep = parseInt(tr.dataset.epoch, 10);
+    if (ep && (now - ep) <= 15) { tr.classList.add('recent'); }
+  });
+  // Auto-refresh every 5s. Pause while a filter is active so a viewer's
+  // search isn't wiped mid-look.
+  function poll() {
+    if (f && f.value.trim()) { setTimeout(poll, 5000); return; }
+    location.reload();
+  }
+  setTimeout(poll, 5000);
+</script>
 </body>
 </html>

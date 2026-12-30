@@ -1798,6 +1798,149 @@ class PosseScoringDB:
         row = self.conn.execute("SELECT COUNT(*) FROM incoming_events").fetchone()
         return row[0] if row else 0
 
+    def getLiveFeed(self, match_id=None, limit=300):
+        """Unified, newest-first live feed for the public display.
+
+        Merges every score event this device knows about, each tagged with its
+        source so entries can be tracked back to the device that produced them:
+
+          * local  - stage_scores written on THIS device (source_device_id
+                     IS NULL): a lone/offline tablet shows its own entries, and
+                     the master shows scores it entered itself.
+          * remote - raw inbound events received from slave tablets, parroted
+                     verbatim (raw_time / misses / penalties / bonus / sdq / dnf).
+
+        Remote scores never appear twice: their applied stage_scores carry a
+        source_device_id and are therefore excluded from the local side.
+
+        Rows also carry any open audit flag ('under review') matched by
+        alias+stage (falling back to alias-only).  Timestamps are stored by
+        SQLite as UTC; we convert to local clock and also expose epoch seconds
+        so the template can flash just-arrived rows.  Returns plain dicts.
+        """
+        import json as _json
+        from datetime import datetime, timezone
+        try:
+            limit = int(limit)
+        except Exception:
+            limit = 300
+
+        def _clock(ts):
+            if not ts:
+                return None, None
+            try:
+                dt = datetime.strptime(str(ts)[:19], '%Y-%m-%d %H:%M:%S')
+            except Exception:
+                return str(ts), None
+            dt = dt.replace(tzinfo=timezone.utc).astimezone()  # stored UTC -> local
+            return dt.strftime('%H:%M:%S'), int(dt.timestamp())
+
+        # alias -> posse_number for the current match (authoritative roster).
+        posse_by_alias = {}
+        try:
+            q = ("SELECT s.alias AS alias, ms.posse_number AS posse_number "
+                 "FROM match_shooters ms JOIN shooters s "
+                 "  ON ms.shooter_id = s.shooter_id")
+            params = ()
+            if match_id:
+                q += " WHERE ms.match_id = ?"
+                params = (match_id,)
+            for r in self.conn.execute(q, params).fetchall():
+                posse_by_alias[r['alias']] = r['posse_number']
+        except Exception:
+            pass
+
+        local_label = self.getDeviceName() or self.getDeviceId() or 'THIS DEVICE'
+        feed = []
+
+        # ---- local scores entered on this device ----
+        try:
+            lq = ("SELECT ss.raw_time, ss.misses, ss.penalties, ss.bonus, "
+                  "ss.is_sdq, ss.is_dnf, ss.scored_at, s.alias AS alias, "
+                  "st.stage_number AS stage_number "
+                  "FROM stage_scores ss "
+                  "JOIN shooters s ON ss.shooter_id = s.shooter_id "
+                  "JOIN stages st ON ss.stage_id = st.stage_id "
+                  "WHERE ss.source_device_id IS NULL")
+            lp = ()
+            if match_id:
+                lq += " AND ss.match_id = ?"
+                lp = (match_id,)
+            for r in self.conn.execute(lq, lp).fetchall():
+                d = dict(r)
+                alias = d.get('alias')
+                clock, epoch = _clock(d.get('scored_at'))
+                feed.append({
+                    'src': 'local', 'kind': 'score',
+                    'clock': clock, 'epoch': epoch,
+                    'posse_number': posse_by_alias.get(alias),
+                    'alias': alias, 'device_label': local_label,
+                    'device_id': None,
+                    'stage_number': d.get('stage_number'),
+                    'raw_time': d.get('raw_time'), 'misses': d.get('misses'),
+                    'penalties': d.get('penalties'), 'bonus': d.get('bonus'),
+                    'is_sdq': bool(d.get('is_sdq')),
+                    'is_dnf': bool(d.get('is_dnf')),
+                })
+        except Exception:
+            pass
+
+        # ---- remote inbound events, parroted verbatim ----
+        try:
+            rows = self.conn.execute(
+                "SELECT * FROM incoming_events "
+                "ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                (limit,)).fetchall()
+        except Exception:
+            rows = []
+        for r in rows:
+            d = dict(r)
+            try:
+                p = _json.loads(d.get('payload') or '{}')
+            except Exception:
+                p = {}
+            if match_id and p.get('match_id') not in (None, match_id):
+                continue
+            alias = d.get('shooter_alias') or p.get('shooter_alias')
+            posse = posse_by_alias.get(alias)
+            if posse is None:
+                posse = p.get('posse')
+            clock, epoch = _clock(d.get('received_at'))
+            feed.append({
+                'src': 'remote', 'kind': d.get('event_type') or p.get('type'),
+                'clock': clock, 'epoch': epoch,
+                'posse_number': posse, 'alias': alias,
+                'device_label': d.get('device_name') or d.get('device_id') or '?',
+                'device_id': d.get('device_id'),
+                'stage_number': d.get('stage_number'),
+                'raw_time': p.get('raw_time'), 'misses': p.get('misses'),
+                'penalties': p.get('penalties'), 'bonus': p.get('bonus'),
+                'is_sdq': bool(p.get('is_sdq')), 'is_dnf': bool(p.get('is_dnf')),
+            })
+
+        # ---- annotate with open audit flags (alias+stage, alias fallback) ----
+        by_key, by_alias = {}, {}
+        try:
+            for f in self.getOpenFlags():
+                if f['severity'] not in ('error', 'warn'):
+                    continue
+                msg = f['message'] or 'under review'
+                a, st = f['shooter_alias'], f['stage_number']
+                if a and st is not None:
+                    by_key.setdefault((a, st), []).append(msg)
+                elif a:
+                    by_alias.setdefault(a, []).append(msg)
+        except Exception:
+            pass
+        for row in feed:
+            msgs = (by_key.get((row['alias'], row['stage_number']))
+                    or by_alias.get(row['alias']))
+            row['flag'] = msgs[0] if msgs else None
+            row['flag_count'] = len(msgs) if msgs else 0
+
+        feed.sort(key=lambda r: (r['epoch'] or 0), reverse=True)
+        return feed[:limit]
+
     # ==================================================================
     # Live-sync: audit flags (Phase 1/3)
     # ==================================================================

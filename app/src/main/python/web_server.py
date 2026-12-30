@@ -2945,14 +2945,34 @@ def _display_context(tdb):
     return match, results, show_flags, flagged_aliases, flag_details
 
 
+# Stable colour per source device so the feed can be scanned at a glance.
+_DISPLAY_DEVICE_PALETTE = [
+    '#e94560', '#4CAF50', '#4FC3F7', '#FFB300', '#AB47BC',
+    '#26A69A', '#FF7043', '#9CCC65', '#F06292', '#7986CB',
+]
+
+
 @app.route('/display')
 def display():
-    """Public, unauthenticated, read-only scoreboard. Auto-refreshes."""
+    """Public, unauthenticated LIVE FEED (auto-refreshes).
+
+    Parrots each inbound event exactly as the slave sent it, annotated with the
+    source device and the master's receive time, so every entry can be tracked
+    back to the device that produced it. No aggregation, no leaderboard.
+    """
     tdb = get_db()
-    match, results, show_flags, flagged_aliases, flag_details = _display_context(tdb)
-    return render_template('display.html', match=match, results=results,
-                           show_flags=show_flags, flagged=flagged_aliases,
-                           flag_details=flag_details)
+    mid = _resolve_display_match(tdb)
+    match = tdb.get_match(mid) if mid else None
+    feed = tdb.getLiveFeed(match_id=mid, limit=300)
+    show_flags = (tdb.getSetting('display_show_flags') or 'on').lower()
+    device_color = {}
+    for row in feed:
+        label = row.get('device_label') or '?'
+        if label not in device_color:
+            device_color[label] = _DISPLAY_DEVICE_PALETTE[
+                len(device_color) % len(_DISPLAY_DEVICE_PALETTE)]
+    return render_template('display.html', match=match, feed=feed,
+                           show_flags=show_flags, device_color=device_color)
 
 
 @app.route('/display/shooter/<alias>')

@@ -2,9 +2,9 @@
 """Launch the Posse Score master collector on a laptop.
 
 The master is the single collector for a match: it ingests live events pushed
-by slave tablets, runs the audit rules, and serves the public read-only display
-plus the audit dashboard.  It is NOT required for scoring — tablets keep
-scoring offline if the master goes away.
+by slave tablets, runs the audit rules, and serves the public live feed (a raw
+parrot of inbound events tagged by source device) plus the audit dashboard.  It
+is NOT required for scoring — tablets keep scoring offline if the master goes away.
 
 Usage:
     python run_master.py                       # port 5000
@@ -51,7 +51,7 @@ def main():
     print("=" * 52)
     print("  POSSE SCORE — MASTER COLLECTOR")
     print("=" * 52)
-    print(f"  Public display : http://{ip}:{args.port}/display")
+    print(f"  Live feed      : http://{ip}:{args.port}/display")
     print(f"  Audit dashboard: http://{ip}:{args.port}/collector")
     print(f"  Sync dashboard : http://{ip}:{args.port}/sync")
     print(f"  Device id      : {db.getDeviceId()}")
