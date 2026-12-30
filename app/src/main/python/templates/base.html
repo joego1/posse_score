@@ -281,7 +281,8 @@
 <body>
     <header>
         <h1>🤠 Posse Score</h1>
-        <div style="display: flex; gap: 8px;">
+        <div style="display: flex; gap: 8px; align-items: center;">
+            <span id="sync-chip" class="btn small" style="display:none; background:#4CAF50;">SYNC</span>
             <a href="{{ url_for('qrcode_page') }}" class="btn small secondary" title="Connect other devices">📱 QR</a>
             <a href="{{ url_for('index') }}" class="btn small secondary">Home</a>
         </div>
@@ -328,5 +329,32 @@
     <div class="container">
         {% block content %}{% endblock %}
     </div>
+    <script>
+    (function() {
+        var chip = document.getElementById('sync-chip');
+        if (!chip) return;
+        function refresh() {
+            fetch('{{ url_for("sync_status") }}')
+                .then(function(r){ return r.json(); })
+                .then(function(s) {
+                    if (s.mode !== 'slave') { chip.style.display = 'none'; return; }
+                    chip.style.display = 'inline-block';
+                    if (s.last_err) {
+                        chip.style.background = '#f44336';
+                        chip.textContent = 'SYNC ERR';
+                    } else if (s.pending > 0) {
+                        chip.style.background = '#ff9800';
+                        chip.textContent = 'SYNC ' + s.pending;
+                    } else {
+                        chip.style.background = '#4CAF50';
+                        chip.textContent = 'SYNC OK';
+                    }
+                })
+                .catch(function(){});
+        }
+        refresh();
+        setInterval(refresh, 5000);
+    })();
+    </script>
 </body>
 </html>

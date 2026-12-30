@@ -41,6 +41,60 @@
     </form>
 </div>
 
+<!-- Live Sync -->
+<div class="card">
+    <h2>⚡ Live Sync</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Stream scores to the master as they are entered. Slave tablets push events;
+        the master receives them live (no manual upload).
+    </p>
+    <form method="post" action="{{ url_for('sync_config') }}">
+        <label style="color: #888; font-size: 0.9em;">Mode</label>
+        <select name="live_sync_mode">
+            <option value="off" {% if live_mode == 'off' %}selected{% endif %}>Off (manual upload)</option>
+            <option value="slave" {% if live_mode == 'slave' %}selected{% endif %}>Slave (push to master)</option>
+            <option value="master" {% if live_mode == 'master' %}selected{% endif %}>Master (receive live)</option>
+        </select>
+        <label style="color: #888; font-size: 0.9em; margin-top: 8px;">Master URL (slave only)</label>
+        <input type="text" name="master_url" value="{{ master_url }}" placeholder="http://192.168.1.100:5000">
+        <button type="submit" class="btn block" style="margin-top: 8px;">Save Live Sync Settings</button>
+    </form>
+
+    <div id="live_status" style="margin-top: 12px; font-size: 0.9em; color: #888;">
+        Device: <strong>{{ device_name }}</strong> (<code>{{ device_id }}</code>) &middot; Mode: {{ live_mode|upper }}
+        {% if pending %} &middot; Pending: {{ pending }}{% endif %}
+    </div>
+    <div style="display: flex; gap: 8px; margin-top: 10px;">
+        <form method="post" action="{{ url_for('sync_retry') }}" style="flex:1;">
+            <button type="submit" class="btn secondary block">Retry Now</button>
+        </form>
+        <a href="{{ url_for('sync_backup') }}" class="btn secondary block" style="flex:1;">Download Backup</a>
+    </div>
+    <a href="{{ url_for('diag') }}" class="btn secondary block" style="margin-top: 8px;">🩺 Run Diagnostics</a>
+    <script>
+    (function() {
+        function refresh() {
+            fetch('{{ url_for("sync_status") }}')
+                .then(function(r){ return r.json(); })
+                .then(function(s) {
+                    var el = document.getElementById('live_status');
+                    var color = s.last_err ? '#f44336' : (s.pending > 0 ? '#ff9800' : '#4CAF50');
+                    var state_txt = s.last_err ? ('Error: ' + s.last_err)
+                                : (s.pending > 0 ? (s.pending + ' event(s) queued')
+                                : (s.last_push ? ('Last push ' + s.last_push) : 'Idle'));
+                    el.innerHTML = 'Device: <strong>' + s.device_name + '</strong> (' + s.device_id + ')' +
+                        ' &middot; Mode: ' + (s.mode || 'off').toUpperCase() +
+                        ' &middot; <span style="color:' + color + ';">' + state_txt + '</span>' +
+                        (s.master_url ? ('<br>Master: ' + s.master_url) : '');
+                })
+                .catch(function(){});
+        }
+        refresh();
+        setInterval(refresh, 4000);
+    })();
+    </script>
+</div>
+
 {% if role == 'master' %}
 <!-- MASTER VIEW -->
 <div class="card">

@@ -30,6 +30,9 @@ _STATE = {
     'pending': 0,
     'sent_total': 0,
     'backup_err': None,
+    'ping_ms': None,
+    'last_ping_err': None,
+    'master_reachable': None,
 }
 
 
@@ -82,6 +85,7 @@ def ping_master(db_getter, timeout=5):
     db = db_getter()
     master = db.getMasterUrl()
     if not master:
+        _set(master_reachable=None, ping_ms=None, last_ping_err='no master_url configured')
         return None
     import requests
     t0 = time.time()
@@ -93,11 +97,16 @@ def ping_master(db_getter, timeout=5):
         }, timeout=timeout)
         r.raise_for_status()
         ms = int((time.time() - t0) * 1000)
-        _set(last_err=None)
+        _set(last_err=None, last_ping_err=None, ping_ms=ms, master_reachable=True)
         return ms
     except Exception as e:
-        _set(last_err=str(e))
+        _set(last_err=str(e), last_ping_err=str(e), ping_ms=None, master_reachable=False)
         return None
+
+
+def ping_once(db_getter, timeout=5):
+    """One-shot reachability probe. Returns True if the master answered."""
+    return ping_master(db_getter, timeout=timeout) is not None
 
 
 # ----------------------------------------------------------------------

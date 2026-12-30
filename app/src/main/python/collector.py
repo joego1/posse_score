@@ -99,19 +99,28 @@ def collect_events():
 
 def _apply_event(tdb, ev, match_id):
     """Apply an already-recorded event to the master match DB."""
-    if ev.get('type') in ('score', 'mdq') and match_id:
-        sh = tdb.get_shooter_by_alias(ev.get('shooter_alias'))
-        st = tdb.conn.execute(
-            "SELECT stage_id FROM stages WHERE match_id=? AND stage_number=?",
-            (match_id, ev.get('stage_number'))).fetchone()
-        if sh and st:
-            tdb.score_stage(
-                match_id, sh['shooter_id'], st['stage_id'],
-                ev.get('raw_time') or 0, ev.get('misses') or 0,
-                ev.get('penalties') or 0, ev.get('bonus') or 0,
-                is_sdq=bool(ev.get('is_sdq')), is_dnf=bool(ev.get('is_dnf')),
-                source_device_id=ev.get('device_id'),
+    etype = ev.get('type')
+    if not match_id:
+        return
+    sh = tdb.get_shooter_by_alias(ev.get('shooter_alias'))
+    st = tdb.conn.execute(
+        "SELECT stage_id FROM stages WHERE match_id=? AND stage_number=?",
+        (match_id, ev.get('stage_number'))).fetchone()
+    if etype == 'mdq':
+        if sh:
+            tdb.set_shooter_mdq(
+                match_id, sh['shooter_id'], ev.get('stage_number'),
+                reason=ev.get('reason') or 'remote MDQ',
                 changed_by='slave:' + (ev.get('device_name') or ev.get('device_id') or '?'))
+        return
+    if etype in ('score', 'walkon') and sh and st:
+        tdb.score_stage(
+            match_id, sh['shooter_id'], st['stage_id'],
+            ev.get('raw_time') or 0, ev.get('misses') or 0,
+            ev.get('penalties') or 0, ev.get('bonus') or 0,
+            is_sdq=bool(ev.get('is_sdq')), is_dnf=bool(ev.get('is_dnf')),
+            source_device_id=ev.get('device_id'),
+            changed_by='slave:' + (ev.get('device_name') or ev.get('device_id') or '?'))
 
 
 # ----------------------------------------------------------------------

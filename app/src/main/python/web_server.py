@@ -211,8 +211,17 @@ class ScoringState:
 state = None  # Will be set per-request
 
 # Routes allowed in sync-only mode
-_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug')
+_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug', '/collect', '/collector')
 _SYNC_ALLOWED_ENDPOINTS = ('sync_only_index',)
+
+# Live-sync collector blueprint (master ingest + dashboard). Safe to register
+# here: collector.py only imports flask/audit_rules at module level and pulls
+# get_db/state from web_server lazily inside its view functions.
+try:
+    import collector as _collector_mod
+    app.register_blueprint(_collector_mod.collector)
+except Exception as _e:  # pragma: no cover - never block app import
+    print(f"collector blueprint registration failed: {_e}")
 
 @app.before_request
 def before_request():
@@ -760,6 +769,33 @@ def stage_complete():
                           next_stage=next_stage_num if next_stage_obj else None,
                           state=state)
 
+def _live_enqueue(kind, match_id, alias, stage_number, **vals):
+    """Queue a locally-entered score event for the master when in slave mode.
+
+    No-op unless live_sync_mode == 'slave'.  All failures are swallowed so a
+    sync hiccup can never break local scoring.
+    """
+    try:
+        tdb = get_db()
+        if tdb.getSetting('live_sync_mode') != 'slave':
+            return
+        from datetime import datetime
+        ev = {
+            'type': kind,
+            'device_id': tdb.getDeviceId(),
+            'device_name': tdb.getDeviceName(),
+            'posse': tdb.getAssignedPosse(),
+            'match_id': match_id,
+            'shooter_alias': alias,
+            'stage_number': stage_number,
+            'ts': datetime.now().isoformat(timespec='seconds'),
+        }
+        ev.update(vals)
+        tdb.enqueueEvent(kind, ev)
+    except Exception as e:  # never break scoring on sync failure
+        print(f"live_enqueue failed: {e}")
+
+
 @app.route('/score', methods=['POST'])
 def score():
     """Submit a score with conflict detection"""
@@ -868,6 +904,9 @@ def score():
             raw_time, misses, penalties, bonus, is_sdq, is_dnf,
             changed_by=scorer if existing_score else None
         )
+        _live_enqueue('score', state.current_match_id, alias, state.current_stage,
+                      raw_time=raw_time, misses=misses, penalties=penalties,
+                      bonus=bonus, is_sdq=is_sdq, is_dnf=is_dnf)
         
         total = raw_time + (misses * 5) + (penalties * 10) - bonus
         if is_sdq or is_dnf:
@@ -952,6 +991,8 @@ def apply_mdq():
             reason=reason,
             changed_by=scorer
         )
+        _live_enqueue('mdq', state.current_match_id, alias, state.current_stage,
+                      reason=reason)
         
         # Log MDQ to audit file
         match = db.get_match(state.current_match_id)
@@ -1009,6 +1050,11 @@ def score_conflict_resolve():
                 pending['bonus'], pending['is_sdq'], pending['is_dnf'],
                 changed_by=scorer
             )
+            _live_enqueue('score', state.current_match_id, pending['alias'],
+                          state.current_stage, raw_time=pending['raw_time'],
+                          misses=pending['misses'], penalties=pending['penalties'],
+                          bonus=pending['bonus'], is_sdq=pending['is_sdq'],
+                          is_dnf=pending['is_dnf'])
             
             total = pending['raw_time'] + (pending['misses'] * 5) + (pending['penalties'] * 10) - pending['bonus']
             if pending['is_sdq'] or pending['is_dnf']:
@@ -2226,6 +2272,11 @@ def sync_dashboard():
                           role=role,
                           received=received,
                           posses=posses,
+                          live_mode=tdb.getSetting('live_sync_mode') or 'off',
+                          master_url=tdb.getMasterUrl() or '',
+                          device_id=tdb.getDeviceId(),
+                          device_name=tdb.getDeviceName(),
+                          pending=tdb.countPending(),
                           state=state)
 
 @app.route('/sync/set_role', methods=['POST'])
@@ -2239,6 +2290,114 @@ def sync_set_role():
         session['posse'] = posse
     flash(f'Device set as {role.upper()}' + (f' (Posse {posse})' if posse else ''), 'success')
     return redirect(url_for('sync_dashboard'))
+
+@app.route('/sync/config', methods=['POST'])
+def sync_config():
+    """Set the live-sync mode (off / slave / master), master URL and/or name.
+
+    In 'slave' mode this (re)starts the background push worker.
+    """
+    import tablet_sync
+    tdb = get_db()
+    mode = (request.form.get('live_sync_mode') or '').strip().lower()
+    if mode in ('off', 'slave', 'master'):
+        tdb.setSetting('live_sync_mode', mode)
+        tdb.setDeviceRole('slave' if mode == 'slave' else
+                          ('master' if mode == 'master' else 'standalone'))
+    master_url = (request.form.get('master_url') or '').strip().rstrip('/')
+    if master_url:
+        tdb.setMasterUrl(master_url)
+    name = (request.form.get('device_name') or '').strip()
+    if name:
+        tdb.setDeviceName(name)
+    interval_raw = (request.form.get('live_sync_interval') or '').strip()
+    if interval_raw:
+        tdb.setSetting('live_sync_interval', interval_raw)
+
+    tablet_sync.stop_worker()
+    if (tdb.getSetting('live_sync_mode') or 'off') == 'slave':
+        try:
+            interval = int(tdb.getSetting('live_sync_interval') or 10)
+        except (TypeError, ValueError):
+            interval = 10
+        tablet_sync.start_worker(get_db, interval=interval)
+
+    flash('Live-sync settings saved.', 'success')
+    return redirect(url_for('sync_dashboard'))
+
+
+@app.route('/sync/status')
+def sync_status():
+    """JSON snapshot of the slave push worker + device identity.
+
+    Fields consumed by the top comms bar: master_reachable, pending, ping_ms.
+    """
+    import tablet_sync
+    tdb = get_db()
+    st = dict(tablet_sync.get_state())
+    st.update({
+        'mode': tdb.getSetting('live_sync_mode') or 'off',
+        'master_url': tdb.getMasterUrl(),
+        'device_id': tdb.getDeviceId(),
+        'device_name': tdb.getDeviceName(),
+        'posse': tdb.getAssignedPosse(),
+        'pending': tdb.countPending(),
+    })
+    return jsonify(_cors_json(st))
+
+
+def _cors_json(obj):
+    from flask import make_response
+    resp = make_response(jsonify(obj))
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
+
+
+@app.route('/sync/retry', methods=['POST'])
+def sync_retry():
+    """Force an immediate drain attempt of the local outbox."""
+    import tablet_sync
+    n = tablet_sync.drain_once(get_db)
+    flash(f'Retry: {n} event(s) delivered', 'success' if n else 'warning')
+    return redirect(url_for('sync_dashboard'))
+
+
+@app.route('/sync/ping', methods=['POST'])
+def sync_ping():
+    """One-shot reachability probe against the master (used by CLI diag)."""
+    import tablet_sync
+    ok = tablet_sync.ping_once(get_db)
+    st = tablet_sync.get_state()
+    return jsonify({'reachable': ok, 'ping_ms': st.get('ping_ms'),
+                    'error': st.get('last_ping_err')})
+
+
+@app.route('/sync/backup')
+def sync_backup():
+    """Download a consistent snapshot of the local DB (emergency backup)."""
+    import sqlite3
+    tdb = get_db()
+    tmp_dir = _app_tmp_dir('live_backup')
+    tag = tdb.getAssignedPosse() or 'X'
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    db_name = f'posse_backup_{tag}_{stamp}.db'
+    db_path = os.path.join(tmp_dir, db_name)
+    dst = sqlite3.connect(db_path)
+    tdb.conn.backup(dst)
+    dst.close()
+    return send_file(db_path, as_attachment=True, download_name=db_name)
+
+
+@app.route('/diag')
+def diag():
+    """Comms diagnostic page — works on master and slave."""
+    try:
+        import sync_diag
+        text = sync_diag.run_diag(db_getter=get_db).as_text()
+    except Exception as e:
+        text = f"diag unavailable: {e}"
+    return render_template('diag.html', diag_text=text, state=state)
+
 
 @app.route('/sync/export_seed')
 def sync_export_seed():
@@ -2724,6 +2883,19 @@ def start_server_thread(host='0.0.0.0', port=5000):
             from werkzeug.serving import make_server
             server = make_server(host, port, app, threaded=True)
             _server_running = True
+            # Kick off the live-sync push worker if configured as a slave.
+            try:
+                import tablet_sync
+                _mode = get_db().getSetting('live_sync_mode')
+                if _mode == 'slave':
+                    try:
+                        _interval = int(get_db().getSetting('live_sync_interval') or 10)
+                    except (TypeError, ValueError):
+                        _interval = 10
+                    tablet_sync.start_worker(get_db, interval=_interval)
+                    print("live-sync slave worker started")
+            except Exception as _e:
+                print(f"live-sync worker start failed: {_e}")
             server.serve_forever()
         except Exception as e:
             _server_running = False

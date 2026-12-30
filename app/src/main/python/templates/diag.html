@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Diagnostics — Live Sync{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>🩺 Sync Diagnostics</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Comms self-check for this device. On a slave it probes the master link
+        (DNS, TCP, HTTP ping, clock skew, backup dir); on a master it lists the
+        tablets it has heard from and any open audit flags.
+    </p>
+    <a href="{{ url_for('sync_dashboard') }}" class="btn secondary block">← Back to Sync</a>
+</div>
+
+<div class="card">
+    <pre style="white-space: pre-wrap; word-break: break-word; font-size: 0.85em;
+                line-height: 1.4; margin: 0; color: #eee;">{{ diag_text }}</pre>
+</div>
+
+<script>
+setTimeout(function(){ location.reload(); }, 10000);
+</script>
+{% endblock %}

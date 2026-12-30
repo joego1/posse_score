@@ -15,6 +15,9 @@ __pycache__/
 *.pyc
 .flask_secret_key
 
+# Runtime SQLite DB (created from schema at first launch)
+app/src/main/python/posse_scoring.db
+
 # Signing
 *.jks
 *.keystore

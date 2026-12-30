@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Collector — Live Audit{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>🛰 Collector — Live Audit</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        Live ingest from slave tablets. Devices push events to
+        <code>/collect/events</code>; this page shows connectivity and audit flags.
+        Auto-refreshes every 5s.
+    </p>
+</div>
+
+<div class="card">
+    <h2>📱 Devices</h2>
+    {% if devices %}
+    <table>
+        <thead>
+            <tr>
+                <th>Device</th>
+                <th>Posse</th>
+                <th>Last Seen</th>
+                <th>Ping</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for d in devices %}
+            <tr>
+                <td>{{ d.device_name or d.device_id }}
+                    <div style="color:#888; font-size:0.8em;">{{ d.device_id }}{% if d.ip_addr %} · {{ d.ip_addr }}{% endif %}</div>
+                </td>
+                <td>{{ d.posse if d.posse is not none else '—' }}</td>
+                <td>{{ d.last_ping_at or d.last_seen or '—' }}</td>
+                <td>{{ (d.last_ping_ms ~ ' ms') if d.last_ping_ms is not none else '—' }}</td>
+                <td>
+                    {% if d.comms_state == 'up' %}
+                    <span style="color:#4CAF50;">● live</span>
+                    {% elif d.comms_state == 'stale' %}
+                    <span style="color:#ff9800;">● lagging</span>
+                    {% else %}
+                    <span style="color:#f44336;">● offline</span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No devices have contacted this master yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>🚩 Open Audit Flags
+        {% if flags %}<span style="color:#f44336;">({{ flags|length }})</span>{% endif %}
+    </h2>
+    {% if flags %}
+    <table>
+        <thead>
+            <tr>
+                <th>Rule</th>
+                <th>Shooter</th>
+                <th>Stage</th>
+                <th>Message</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for f in flags %}
+            <tr>
+                <td>
+                    {% if f.severity == 'error' %}
+                    <span style="color:#f44336;">⚠ {{ f.rule }}</span>
+                    {% else %}
+                    <span style="color:#ff9800;">{{ f.rule }}</span>
+                    {% endif %}
+                </td>
+                <td>{{ f.shooter_alias or '—' }}</td>
+                <td>{{ f.stage_number if f.stage_number is not none else '—' }}</td>
+                <td style="font-size:0.85em;">{{ f.message }}</td>
+                <td>
+                    <form method="post" action="/collector/resolve" style="margin:0;">
+                        <input type="hidden" name="flag_id" value="{{ f.flag_id }}">
+                        <button type="submit" name="resolution" value="dismissed" class="btn small secondary">Dismiss</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #4CAF50;">✓ No open flags.</p>
+    {% endif %}
+</div>
+
+<script>
+setTimeout(function(){ location.reload(); }, 5000);
+</script>
+{% endblock %}
