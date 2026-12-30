@@ -1784,6 +1784,11 @@ class PosseScoringDB:
             out.append(d)
         return out
 
+    def incomingCount(self):
+        """Total raw inbound events stored (idempotent ingest counter)."""
+        row = self.conn.execute("SELECT COUNT(*) FROM incoming_events").fetchone()
+        return row[0] if row else 0
+
     # ==================================================================
     # Live-sync: audit flags (Phase 1/3)
     # ==================================================================
