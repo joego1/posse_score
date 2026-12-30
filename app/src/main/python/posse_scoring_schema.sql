@@ -288,3 +288,67 @@ CREATE TABLE shadow_shooters (
 );
 
 CREATE INDEX idx_shadow_shooters_alias ON shadow_shooters(alias COLLATE NOCASE);
+
+-- ============================================
+-- LIVE SYNC: OUTBOX, DEVICES, EVENTS, FLAGS
+-- ============================================
+-- Slave-side outbox: score events awaiting delivery to the master collector.
+-- Enqueue is local-only and never blocks scoring (decision #1/#10).
+
+CREATE TABLE IF NOT EXISTS sync_outbox (
+    outbox_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id     TEXT NOT NULL UNIQUE,          -- stable id, also the dedupe key on the master
+    event_type   TEXT NOT NULL,                 -- score | mdq | walkon | meta
+    payload      TEXT NOT NULL,                 -- JSON blob (the event body)
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    attempts     INTEGER DEFAULT 0,
+    last_error   TEXT,
+    delivered_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_sync_outbox_undelivered
+    ON sync_outbox(delivered_at) WHERE delivered_at IS NULL;
+
+-- Device identity + liveness registry (populated on the master from heartbeats/events).
+CREATE TABLE IF NOT EXISTS sync_devices (
+    device_id    TEXT PRIMARY KEY,
+    device_name  TEXT,
+    posse        INTEGER,
+    first_seen   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_ping_at TIMESTAMP,
+    last_ping_ms INTEGER,
+    ip_addr      TEXT
+);
+
+-- Raw inbound events on the master (audit trail + idempotency store).
+CREATE TABLE IF NOT EXISTS incoming_events (
+    event_id      TEXT PRIMARY KEY,
+    device_id     TEXT,
+    device_name   TEXT,
+    event_type    TEXT,
+    shooter_alias TEXT,
+    stage_number  INTEGER,
+    payload       TEXT,
+    received_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_incoming_alias_stage
+    ON incoming_events(shooter_alias, stage_number);
+
+-- Audit flags raised by audit_rules during ingest.
+CREATE TABLE IF NOT EXISTS audit_flags (
+    flag_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule          TEXT NOT NULL,
+    severity      TEXT NOT NULL DEFAULT 'warn',  -- warn | error
+    device_id     TEXT,
+    device_name   TEXT,
+    shooter_alias TEXT,
+    stage_number  INTEGER,
+    event_id      TEXT,
+    message       TEXT,
+    detail        TEXT,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    resolved_at   TIMESTAMP,
+    resolution    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_flags_open
+    ON audit_flags(resolved_at) WHERE resolved_at IS NULL;

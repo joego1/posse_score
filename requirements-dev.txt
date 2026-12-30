@@ -1,0 +1,5 @@
+# Test/dev dependencies for the Posse Score live-sync work.
+# Verified with: .venv/bin/pip install -r requirements-dev.txt
+pytest>=8.0
+flask>=3.0
+requests>=2.31

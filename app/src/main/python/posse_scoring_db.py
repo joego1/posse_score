@@ -161,7 +161,78 @@ class PosseScoringDB:
         if 'mdq_by' not in match_shooter_cols:
             print("Adding mdq_by column to match_shooters...")
             self.conn.execute("ALTER TABLE match_shooters ADD COLUMN mdq_by TEXT")
-            
+
+        # source_device_id on stage_scores: which device last wrote this score.
+        if 'source_device_id' not in score_cols:
+            print("Adding source_device_id column to stage_scores...")
+            self.conn.execute("ALTER TABLE stage_scores ADD COLUMN source_device_id TEXT")
+
+        self.conn.commit()
+
+        # ------------------------------------------------------------------
+        # Live-sync tables (Phase 1). Created here so existing databases get
+        # them on upgrade, matching the definitions in posse_scoring_schema.sql.
+        # ------------------------------------------------------------------
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS sync_outbox (
+                outbox_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id     TEXT NOT NULL UNIQUE,
+                event_type   TEXT NOT NULL,
+                payload      TEXT NOT NULL,
+                created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                attempts     INTEGER DEFAULT 0,
+                last_error   TEXT,
+                delivered_at TIMESTAMP
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_outbox_undelivered "
+                          "ON sync_outbox(delivered_at) WHERE delivered_at IS NULL")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS sync_devices (
+                device_id    TEXT PRIMARY KEY,
+                device_name  TEXT,
+                posse        INTEGER,
+                first_seen   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_seen    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_ping_at TIMESTAMP,
+                last_ping_ms INTEGER,
+                ip_addr      TEXT
+            )
+        """)
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS incoming_events (
+                event_id      TEXT PRIMARY KEY,
+                device_id     TEXT,
+                device_name   TEXT,
+                event_type    TEXT,
+                shooter_alias TEXT,
+                stage_number  INTEGER,
+                payload       TEXT,
+                received_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_incoming_alias_stage "
+                          "ON incoming_events(shooter_alias, stage_number)")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS audit_flags (
+                flag_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule          TEXT NOT NULL,
+                severity      TEXT NOT NULL DEFAULT 'warn',
+                device_id     TEXT,
+                device_name   TEXT,
+                shooter_alias TEXT,
+                stage_number  INTEGER,
+                event_id      TEXT,
+                message       TEXT,
+                detail        TEXT,
+                created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                resolved_at   TIMESTAMP,
+                resolution    TEXT
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_flags_open "
+                          "ON audit_flags(resolved_at) WHERE resolved_at IS NULL")
+
         self.conn.commit()
         
     def close(self):
@@ -873,7 +944,8 @@ class PosseScoringDB:
     def score_stage(self, match_id: int, shooter_id: int, stage_id: int,
                    raw_time: float, misses: int = 0, penalties: int = 0,
                    bonus: int = 0, is_sdq: bool = False, is_dnf: bool = False,
-                   notes: str = None, changed_by: str = None):
+                   notes: str = None, changed_by: str = None,
+                   source_device_id: str = None):
         """Score a shooter on a stage"""
         # Calculate stage total
         if is_sdq or is_dnf:
@@ -930,20 +1002,20 @@ class PosseScoringDB:
                     """UPDATE stage_scores 
                        SET raw_time=?, misses=?, penalties=?, bonus=?, 
                            is_sdq=?, is_dnf=?, stage_total=?, notes=?,
-                           edit_count=?
+                           edit_count=?, source_device_id=?
                        WHERE score_id=?""",
                     (raw_time, misses, penalties, bonus, is_sdq, is_dnf, 
-                     stage_total, notes, current_edit_count + 1, score_id)
+                     stage_total, notes, current_edit_count + 1, source_device_id, score_id)
                 )
         else:
             # Insert new
             self.conn.execute(
                 """INSERT INTO stage_scores 
                    (match_id, shooter_id, stage_id, raw_time, misses, penalties, 
-                    bonus, is_sdq, is_dnf, stage_total, notes, edit_count)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                    bonus, is_sdq, is_dnf, stage_total, notes, edit_count, source_device_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                 (match_id, shooter_id, stage_id, raw_time, misses, penalties,
-                 bonus, is_sdq, is_dnf, stage_total, notes)
+                 bonus, is_sdq, is_dnf, stage_total, notes, source_device_id)
             )
             
         self.conn.commit()
@@ -1553,6 +1625,197 @@ class PosseScoringDB:
             'shooter_id': int(shooter_id) if shooter_id else None,
             'shooter_alias': shooter_alias or None,
         }
+
+    # ==================================================================
+    # Live-sync: device identity & master configuration (Phase 1)
+    # ==================================================================
+    def getDeviceId(self):
+        """Stable per-device id, generated once and persisted in metadata."""
+        did = self.getSetting('device_id')
+        if not did:
+            import uuid
+            did = 'dev-' + uuid.uuid4().hex[:12]
+            self.setSetting('device_id', did)
+        return did
+
+    def getDeviceName(self):
+        """Friendly device name (shown on the master)."""
+        return self.getSetting('device_name') or self.getDeviceId()
+
+    def setDeviceName(self, name):
+        self.setSetting('device_name', (name or '').strip() or None)
+
+    def getMasterUrl(self):
+        """Master collector base URL, e.g. http://192.168.0.200:5000 (no trailing slash)."""
+        url = self.getSetting('master_url')
+        return url.rstrip('/') if url else None
+
+    def setMasterUrl(self, url):
+        self.setSetting('master_url', (url or '').strip().rstrip('/') or None)
+
+    # ==================================================================
+    # Live-sync: slave outbox (Phase 1/2)
+    # ==================================================================
+    def enqueueEvent(self, event_type, payload, event_id=None):
+        """Insert a score/mdq/walkon event into the outbox. Idempotent by event_id.
+
+        Never raises into the caller's scoring path when possible; returns the
+        event_id (or None on failure). Local-only; no network here.
+        """
+        import uuid
+        if event_id is None:
+            event_id = self.getDeviceId() + ':' + uuid.uuid4().hex[:16]
+        if isinstance(payload, dict):
+            import json as _json
+            payload = _json.dumps(payload)
+        try:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO sync_outbox (event_id, event_type, payload) VALUES (?,?,?)",
+                (event_id, event_type, payload))
+            self.conn.commit()
+        except Exception as e:  # pragma: no cover - outbox must never break scoring
+            print(f"enqueueEvent failed: {e}")
+            return None
+        return event_id
+
+    def getPendingEvents(self, limit=200):
+        """Undelivered outbox rows, oldest first (sqlite3.Row list)."""
+        return self.conn.execute(
+            "SELECT * FROM sync_outbox WHERE delivered_at IS NULL "
+            "ORDER BY outbox_id LIMIT ?", (limit,)).fetchall()
+
+    def countPending(self):
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM sync_outbox WHERE delivered_at IS NULL").fetchone()
+        return row[0] if row else 0
+
+    def markDelivered(self, event_ids):
+        if not event_ids:
+            return
+        q = ",".join("?" for _ in event_ids)
+        self.conn.execute(
+            f"UPDATE sync_outbox SET delivered_at=CURRENT_TIMESTAMP, last_error=NULL "
+            f"WHERE event_id IN ({q})", tuple(event_ids))
+        self.conn.commit()
+
+    def markFailed(self, event_ids, error):
+        if not event_ids:
+            return
+        q = ",".join("?" for _ in event_ids)
+        self.conn.execute(
+            f"UPDATE sync_outbox SET attempts=attempts+1, last_error=? "
+            f"WHERE event_id IN ({q})", (str(error)[:500],) + tuple(event_ids))
+        self.conn.commit()
+
+    # ==================================================================
+    # Live-sync: master ingest (Phase 1/3)
+    # ==================================================================
+    def recordIncomingEvent(self, ev):
+        """Store a raw inbound event. Returns True if new, False if duplicate."""
+        import json as _json
+        eid = ev.get('event_id')
+        if not eid:
+            return False
+        try:
+            self.conn.execute(
+                "INSERT INTO incoming_events "
+                "(event_id, device_id, device_name, event_type, shooter_alias, stage_number, payload) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (eid, ev.get('device_id'), ev.get('device_name'), ev.get('type'),
+                 ev.get('shooter_alias'), ev.get('stage_number'), _json.dumps(ev)))
+            self.conn.commit()
+            return True
+        except Exception:
+            # UNIQUE violation -> already seen
+            return False
+
+    def touchDevice(self, ev, ip=None):
+        """Upsert a device seen via an incoming event (no ping info)."""
+        did = ev.get('device_id')
+        if not did:
+            return
+        self.conn.execute(
+            "INSERT INTO sync_devices (device_id, device_name, posse, last_seen, ip_addr) "
+            "VALUES (?,?,?,CURRENT_TIMESTAMP,?) "
+            "ON CONFLICT(device_id) DO UPDATE SET "
+            "  last_seen=CURRENT_TIMESTAMP, "
+            "  device_name=COALESCE(excluded.device_name, sync_devices.device_name), "
+            "  posse=COALESCE(excluded.posse, sync_devices.posse), "
+            "  ip_addr=COALESCE(excluded.ip_addr, sync_devices.ip_addr)",
+            (did, ev.get('device_name'), ev.get('posse'), ip))
+        self.conn.commit()
+
+    def recordHeartbeat(self, device_id, device_name=None, posse=None, ping_ms=None, ip=None):
+        if not device_id:
+            return
+        self.conn.execute(
+            "INSERT INTO sync_devices (device_id, device_name, posse, last_seen, last_ping_at, last_ping_ms, ip_addr) "
+            "VALUES (?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,?,?) "
+            "ON CONFLICT(device_id) DO UPDATE SET "
+            "  last_seen=CURRENT_TIMESTAMP, last_ping_at=CURRENT_TIMESTAMP, "
+            "  last_ping_ms=excluded.last_ping_ms, posse=COALESCE(excluded.posse, sync_devices.posse), "
+            "  device_name=COALESCE(excluded.device_name, sync_devices.device_name), ip_addr=excluded.ip_addr",
+            (device_id, device_name, posse, ping_ms, ip))
+        self.conn.commit()
+
+    def getDevices(self):
+        return self.conn.execute(
+            "SELECT * FROM sync_devices ORDER BY posse, device_name").fetchall()
+
+    def getDevicesWithComms(self):
+        """Devices + a live comms_state computed from last_ping_at vs comms_stale_sec."""
+        from datetime import datetime, timezone
+        stale = int(self.getSetting('comms_stale_sec') or 45)
+        rows = self.conn.execute("SELECT * FROM sync_devices ORDER BY posse, device_name").fetchall()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        out = []
+        for r in rows:
+            d = dict(r)
+            ts = d.get('last_ping_at') or d.get('last_seen')
+            age = None
+            if ts:
+                try:
+                    age = int((now - datetime.strptime(ts[:19], '%Y-%m-%d %H:%M:%S')).total_seconds())
+                except Exception:
+                    age = None
+            d['age_sec'] = age
+            d['comms_state'] = 'up' if age is not None and age <= stale else (
+                'stale' if age is not None and age <= stale * 3 else 'down')
+            out.append(d)
+        return out
+
+    # ==================================================================
+    # Live-sync: audit flags (Phase 1/3)
+    # ==================================================================
+    def createFlag(self, rule, severity, ev, message, detail=None):
+        import json as _json
+        self.conn.execute(
+            "INSERT INTO audit_flags "
+            "(rule, severity, device_id, device_name, shooter_alias, stage_number, event_id, message, detail) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (rule, severity, ev.get('device_id'), ev.get('device_name'),
+             ev.get('shooter_alias'), ev.get('stage_number'), ev.get('event_id'),
+             message, _json.dumps(detail) if isinstance(detail, (dict, list)) else detail))
+        self.conn.commit()
+
+    def getOpenFlags(self, severity=None):
+        if severity:
+            return self.conn.execute(
+                "SELECT * FROM audit_flags WHERE resolved_at IS NULL AND severity=? "
+                "ORDER BY created_at DESC", (severity,)).fetchall()
+        return self.conn.execute(
+            "SELECT * FROM audit_flags WHERE resolved_at IS NULL "
+            "ORDER BY created_at DESC").fetchall()
+
+    def resolveFlag(self, flag_id, resolution):
+        self.conn.execute(
+            "UPDATE audit_flags SET resolved_at=CURRENT_TIMESTAMP, resolution=? WHERE flag_id=?",
+            (resolution, flag_id))
+        self.conn.commit()
+
+    def getFlag(self, flag_id):
+        return self.conn.execute(
+            "SELECT * FROM audit_flags WHERE flag_id=?", (flag_id,)).fetchone()
 
     _NAV_UNSET = object()  # sentinel: "don't update this field"
 

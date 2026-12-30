@@ -31,3 +31,7 @@ old/
 Thumbs.db
 *.swp
 *~
+
+.venv/
+__pycache__/
+.pytest_cache/
