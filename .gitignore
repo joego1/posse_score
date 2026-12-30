@@ -38,3 +38,8 @@ Thumbs.db
 .venv/
 __pycache__/
 .pytest_cache/
+
+# runtime audit log dir (created by the app at run time)
+audit_logs/
+posse_scoring.db*
+.flask_secret_key
