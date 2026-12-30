@@ -87,9 +87,13 @@ def ping_master(db_getter, timeout=5):
     if not master:
         _set(master_reachable=None, ping_ms=None, last_ping_err='no master_url configured')
         return None
-    import requests
     t0 = time.time()
     try:
+        # Imported here (not module level) so a platform whose Python lacks
+        # `requests` degrades to a reported error instead of raising at import
+        # time — the APK once shipped without `requests`, which made the idle
+        # drain raise ModuleNotFoundError and /sync/retry served a 500.
+        import requests
         r = requests.post(master + '/collect/ping', json={
             'device_id': db.getDeviceId(),
             'device_name': db.getDeviceName(),
@@ -128,7 +132,12 @@ def drain_once(db_getter, backup_dir=None, timeout=8):
         # last_err reflect the CURRENT state instead of a stale value from an
         # earlier drain (e.g. "no master_url configured" before the URL was
         # saved).  This also keeps this tablet visible on the master's comms view.
-        ping_master(db_getter)
+        # Wrapped so a broken transport (e.g. a platform without `requests`)
+        # records the error instead of 500-ing the /sync/retry route.
+        try:
+            ping_master(db_getter)
+        except Exception as e:
+            _set(last_ping_err=str(e), master_reachable=False)
         _set(pending=0)
         return 0
 

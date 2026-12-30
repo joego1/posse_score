@@ -115,3 +115,17 @@ def test_idle_drain_clears_stale_last_err(db, monkeypatch):
     st = tablet_sync.get_state()
     assert st["last_err"] is None
     assert st["master_reachable"] is True
+
+
+def test_idle_drain_survives_missing_requests(db, monkeypatch):
+    """Regression: an idle drain pings the master. If the transport module is
+    unavailable (the APK once shipped without `requests`), the drain must record
+    the error rather than raise — raising served a 500 on POST /sync/retry."""
+    import sys
+    _reset()
+    db.setMasterUrl("http://master:5000")               # non-empty -> idle branch
+    monkeypatch.setitem(sys.modules, "requests", None)  # `import requests` -> ImportError
+    assert tablet_sync.drain_once(lambda: db) == 0      # must not raise
+    st = tablet_sync.get_state()
+    assert st["master_reachable"] is False
+    assert "requests" in (st["last_ping_err"] or "")

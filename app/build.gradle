@@ -66,6 +66,10 @@ chaquopy {
             install "flask"
             install "werkzeug"
             install "segno"
+            // tablet_sync (live-sync drain + heartbeat) imports `requests`.
+            // Without this the APK raised ModuleNotFoundError: the idle drain
+            // 500'd /sync/retry and live sync could never push to the master.
+            install "requests"
         }
 
         extractPackages "flask", "werkzeug", "jinja2", "markupsafe"
