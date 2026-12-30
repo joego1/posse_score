@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="15">
+    <title>{{ alias }} — Stage Breakdown</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            margin: 0; padding: 0; background: #1a1a2e; color: #eee;
+        }
+        header {
+            background: #16213e; padding: 14px 18px;
+            display: flex; justify-content: space-between; align-items: baseline;
+            flex-wrap: wrap; gap: 8px;
+        }
+        header h1 { margin: 0; font-size: 1.6em; color: #e94560; }
+        header a { color: #eee; text-decoration: none; font-size: 0.9em;
+                   background: #0f3460; padding: 8px 14px; border-radius: 6px; }
+        .wrap { max-width: 800px; margin: 0 auto; padding: 12px; }
+        table { width: 100%; border-collapse: collapse; font-size: 1.15em; }
+        th, td { padding: 13px 12px; text-align: left; border-bottom: 1px solid #0f3460; }
+        th { background: #0f3460; color: #e94560; font-size: 0.85em;
+             text-transform: uppercase; letter-spacing: 0.05em; }
+        td.num { text-align: right; font-variant-numeric: tabular-nums; }
+        tr:nth-child(even) { background: rgba(15,52,96,0.35); }
+        .empty { text-align: center; color: #888; padding: 40px 0; font-size: 1.1em; }
+        .flags { margin-top: 16px; }
+        .flag { background: #b71c1c; padding: 10px 14px; border-radius: 6px;
+                margin: 6px 0; font-size: 0.95em; }
+        .foot { text-align: center; color: #555; font-size: 0.8em; padding: 20px 0; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>🎯 {{ alias }}</h1>
+        <a href="{{ url_for('display') }}">← All results</a>
+    </header>
+    <div class="wrap">
+        {% if not stages %}
+        <div class="empty">No stage scores recorded for {{ alias }} yet.</div>
+        {% else %}
+        <table>
+            <thead>
+                <tr>
+                    <th>Stage</th>
+                    <th class="num">Time</th>
+                    <th class="num">Miss</th>
+                    <th class="num">Pen</th>
+                    <th class="num">Bonus</th>
+                    <th class="num">Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in stages %}
+                <tr>
+                    <td>{{ s.stage_number }}. {{ s.stage_name or '' }}</td>
+                    <td class="num">{{ '%.2f'|format(s.raw_time) if s.raw_time is not none else '—' }}</td>
+                    <td class="num">{{ s.misses if s.misses is not none else 0 }}</td>
+                    <td class="num">{{ s.penalties if s.penalties is not none else 0 }}</td>
+                    <td class="num">{{ s.bonus if s.bonus is not none else 0 }}</td>
+                    <td class="num">{{ '%.2f'|format(s.stage_total) if s.stage_total is not none else '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        {% if show_flags != 'off' and flags %}
+        <div class="flags">
+            {% for f in flags %}
+            <div class="flag">⚠ {{ f.message }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        <div class="foot">Posse Score — public display</div>
+    </div>
+</body>
+</html>

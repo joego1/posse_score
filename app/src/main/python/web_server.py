@@ -211,7 +211,7 @@ class ScoringState:
 state = None  # Will be set per-request
 
 # Routes allowed in sync-only mode
-_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug', '/collect', '/collector')
+_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug', '/collect', '/collector', '/display')
 _SYNC_ALLOWED_ENDPOINTS = ('sync_only_index',)
 
 # Live-sync collector blueprint (master ingest + dashboard). Safe to register
@@ -2277,6 +2277,8 @@ def sync_dashboard():
                           device_id=tdb.getDeviceId(),
                           device_name=tdb.getDeviceName(),
                           pending=tdb.countPending(),
+                          local_ip=get_local_ip(),
+                          display_show_flags=tdb.getSetting('display_show_flags') or 'on',
                           state=state)
 
 @app.route('/sync/set_role', methods=['POST'])
@@ -2841,6 +2843,60 @@ def sync_get_db():
     resp = send_file(tmp_path, as_attachment=True, download_name=download_name)
     resp.headers['X-Score-Count'] = str(score_count)
     return resp
+
+
+# ======================================================================
+# Public read-only display (Phase 5)
+# ======================================================================
+def _display_context(tdb):
+    """Assemble the shared context for the public display pages."""
+    mid = tdb.getNavState().get('match_id')
+    match = tdb.get_match(mid) if mid else None
+    results = tdb.get_match_results(mid) if mid else []
+    show_flags = (tdb.getSetting('display_show_flags') or 'on').lower()
+    flagged_aliases = set()
+    flag_details = {}
+    if show_flags != 'off':
+        for f in tdb.getOpenFlags():
+            if f['severity'] in ('error', 'warn'):
+                flagged_aliases.add(f['shooter_alias'])
+                flag_details.setdefault(f['shooter_alias'], []).append(f['message'])
+    return match, results, show_flags, flagged_aliases, flag_details
+
+
+@app.route('/display')
+def display():
+    """Public, unauthenticated, read-only scoreboard. Auto-refreshes."""
+    tdb = get_db()
+    match, results, show_flags, flagged_aliases, flag_details = _display_context(tdb)
+    return render_template('display.html', match=match, results=results,
+                           show_flags=show_flags, flagged=flagged_aliases,
+                           flag_details=flag_details)
+
+
+@app.route('/display/shooter/<alias>')
+def display_shooter(alias):
+    """Per-stage breakdown for a single shooter (public, read-only)."""
+    tdb = get_db()
+    match, _results, show_flags, _fa, _fd = _display_context(tdb)
+    mid = tdb.getNavState().get('match_id')
+    stages = []
+    if mid:
+        stages = [r for r in tdb.get_stage_results(mid) if r['alias'] == alias]
+    flags = [dict(f) for f in tdb.getOpenFlags() if f['shooter_alias'] == alias]
+    return render_template('display_shooter.html', match=match, alias=alias,
+                           stages=stages, flags=flags, show_flags=show_flags)
+
+
+@app.route('/display/config', methods=['POST'])
+def display_config():
+    """Set public-display flag visibility (on / details / off)."""
+    tdb = get_db()
+    val = (request.form.get('display_show_flags') or 'on').strip().lower()
+    if val in ('on', 'details', 'off'):
+        tdb.setSetting('display_show_flags', val)
+    flash('Display settings saved.', 'success')
+    return redirect(url_for('sync_dashboard'))
 
 
 def get_local_ip():

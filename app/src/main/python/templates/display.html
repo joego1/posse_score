@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="10">
+    <title>{{ match.match_name if match else 'Posse Score' }} — Live Results</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            margin: 0; padding: 0; background: #1a1a2e; color: #eee;
+        }
+        header {
+            background: #16213e; padding: 14px 18px;
+            display: flex; justify-content: space-between; align-items: baseline;
+            position: sticky; top: 0; z-index: 10; flex-wrap: wrap; gap: 8px;
+        }
+        header h1 { margin: 0; font-size: 1.6em; color: #e94560; }
+        header .sub { color: #888; font-size: 0.9em; }
+        .wrap { max-width: 1100px; margin: 0 auto; padding: 12px; }
+        .search { margin: 12px 0; }
+        .search input {
+            width: 100%; padding: 14px; font-size: 1.2em;
+            background: #0f3460; color: #eee; border: 1px solid #0f3460;
+            border-radius: 8px;
+        }
+        table { width: 100%; border-collapse: collapse; font-size: 1.25em; }
+        th, td { padding: 14px 12px; text-align: left; border-bottom: 1px solid #0f3460; }
+        th { background: #0f3460; color: #e94560; font-size: 0.85em;
+             text-transform: uppercase; letter-spacing: 0.05em; }
+        td.num { text-align: right; font-variant-numeric: tabular-nums; }
+        td.rank { color: #e94560; font-weight: bold; }
+        tr:nth-child(even) { background: rgba(15,52,96,0.35); }
+        a.alias { color: #eee; text-decoration: none; font-weight: bold; }
+        a.alias:hover { color: #e94560; }
+        .badge {
+            display: inline-block; margin-left: 8px; padding: 2px 10px;
+            border-radius: 10px; font-size: 0.62em; vertical-align: middle;
+            background: #e65100; color: #fff; font-weight: bold;
+        }
+        .badge.detail { background: #b71c1c; font-size: 0.55em; }
+        .empty { text-align: center; color: #888; padding: 40px 0; font-size: 1.1em; }
+        .foot { text-align: center; color: #555; font-size: 0.8em; padding: 20px 0; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>🏆 {{ match.match_name if match else 'No match selected' }}</h1>
+        <div class="sub">
+            {% if match %}{{ match.match_date or '' }} &middot; {% endif %}
+            Live results &middot; refreshes every 10s
+        </div>
+    </header>
+    <div class="wrap">
+        {% if not match or not results %}
+        <div class="empty">No scores yet. Results appear here as shooters finish.</div>
+        {% else %}
+        <div class="search">
+            <input type="text" id="filter" placeholder="🔍 Search shooter…" autocomplete="off">
+        </div>
+        <table id="scores">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Shooter</th>
+                    <th>Cat</th>
+                    <th>Posse</th>
+                    <th class="num">Time</th>
+                    <th class="num">Miss</th>
+                    <th class="num">Pen</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in results %}
+                <tr data-alias="{{ r.alias|lower }}">
+                    <td class="rank">{{ loop.index }}</td>
+                    <td>
+                        <a class="alias" href="{{ url_for('display_shooter', alias=r.alias) }}">{{ r.alias }}</a>
+                        {% if r.alias in flagged %}
+                        <span class="badge">under review ⚠</span>
+                        {% if show_flags == 'details' and flag_details.get(r.alias) %}
+                        <span class="badge detail">{{ flag_details[r.alias]|join('; ') }}</span>
+                        {% endif %}
+                        {% endif %}
+                    </td>
+                    <td>{{ r.category or '' }}</td>
+                    <td>{{ r.posse_number }}</td>
+                    <td class="num">{{ '%.2f'|format(r.match_total_time) if r.match_total_time is not none else '—' }}</td>
+                    <td class="num">{{ r.match_total_misses if r.match_total_misses is not none else 0 }}</td>
+                    <td class="num">{{ r.match_total_penalties if r.match_total_penalties is not none else 0 }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        <div class="foot">Posse Score — public display</div>
+    </div>
+    <script>
+    (function() {
+        var box = document.getElementById('filter');
+        if (!box) return;
+        box.addEventListener('input', function() {
+            var q = box.value.trim().toLowerCase();
+            var rows = document.querySelectorAll('#scores tbody tr');
+            rows.forEach(function(tr) {
+                var hit = !q || tr.getAttribute('data-alias').indexOf(q) !== -1;
+                tr.style.display = hit ? '' : 'none';
+            });
+        });
+    })();
+    </script>
+</body>
+</html>

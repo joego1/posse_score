@@ -98,6 +98,28 @@
 {% if role == 'master' %}
 <!-- MASTER VIEW -->
 <div class="card">
+    <h2>🖥 Public Display</h2>
+    <p style="color: #888; font-size: 0.9em;">
+        A read-only scoreboard anyone on the WiFi can open — big print, auto-refreshing,
+        no login. Share this link with shooters and spectators.
+    </p>
+    <p style="font-size: 1em; word-break: break-all;">
+        <a href="{{ url_for('display') }}" style="color: #4CAF50;">
+            http://{{ local_ip }}:5000/display
+        </a>
+    </p>
+    <form method="post" action="{{ url_for('display_config') }}">
+        <label style="color: #888; font-size: 0.9em;">Flag visibility</label>
+        <select name="display_show_flags">
+            <option value="on" {% if display_show_flags == 'on' %}selected{% endif %}>Show "under review" badge</option>
+            <option value="details" {% if display_show_flags == 'details' %}selected{% endif %}>Show conflict detail</option>
+            <option value="off" {% if display_show_flags == 'off' %}selected{% endif %}>Hide flags</option>
+        </select>
+        <button type="submit" class="btn secondary block" style="margin-top: 8px;">Save Display Settings</button>
+    </form>
+</div>
+
+<div class="card">
     <h2>📤 Export Seed DB</h2>
     <p style="color: #888; font-size: 0.9em;">
         Export the match database (without scores) for slave tablets.
