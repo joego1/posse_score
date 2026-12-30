@@ -2408,6 +2408,49 @@ def diag():
     return render_template('diag.html', diag_text=text, state=state)
 
 
+# Settings a slave must NOT inherit from the master's database when it loads a
+# seed, and that a slave SHOULD keep across a seed reload (its own identity and
+# live-sync wiring).
+_SEED_STRIP_KEYS = ('live_sync_mode', 'master_url', 'device_id', 'device_name')
+_SEED_PRESERVE_KEYS = ('device_id', 'device_name', 'live_sync_mode', 'master_url',
+                       'live_sync_interval', 'assigned_posse')
+
+
+def _sanitize_seed(seed_conn):
+    """Strip master-owned identity/sync settings from a seed copy.
+
+    Without this a slave that loads the seed inherits live_sync_mode='master'
+    and the master's device_id: _live_enqueue() then silently no-ops (scores
+    stay local while the heartbeat still shows sync OK) and every seeded
+    tablet reports the same device_id on the master.
+    """
+    seed_conn.execute("INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
+    for key in _SEED_STRIP_KEYS:
+        seed_conn.execute("DELETE FROM database_metadata WHERE key = ?", (key,))
+
+
+def _capture_preserve_settings(db):
+    return {k: db.getSetting(k) for k in _SEED_PRESERVE_KEYS}
+
+
+def _restore_preserve_settings(db, saved):
+    """Re-apply this device's own identity/live-sync settings after a seed load."""
+    for k, v in (saved or {}).items():
+        if v:
+            db.setSetting(k, v)
+
+
+def _restart_worker_if_slave(db):
+    import tablet_sync
+    tablet_sync.stop_worker()
+    if (db.getSetting('live_sync_mode') or 'off') == 'slave':
+        try:
+            interval = int(db.getSetting('live_sync_interval') or 10)
+        except (TypeError, ValueError):
+            interval = 10
+        tablet_sync.start_worker(get_db, interval=interval)
+
+
 @app.route('/sync/export_seed')
 def sync_export_seed():
     """Export the current database as a seed file for slave tablets"""
@@ -2433,7 +2476,7 @@ def sync_export_seed():
     # Clear scores from the seed copy so slaves start fresh
     seed_conn.execute("DELETE FROM stage_scores")
     seed_conn.execute("UPDATE match_shooters SET match_total_time=0, match_total_misses=0, match_total_penalties=0")
-    seed_conn.execute("INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
+    _sanitize_seed(seed_conn)
     seed_conn.commit()
 
     # Verify the seed has match data
@@ -2656,7 +2699,7 @@ def sync_download_seed():
     # Clear scores from the seed copy so slaves start fresh
     seed_conn.execute("DELETE FROM stage_scores")
     seed_conn.execute("UPDATE match_shooters SET match_total_time=0, match_total_misses=0, match_total_penalties=0")
-    seed_conn.execute("INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
+    _sanitize_seed(seed_conn)
     seed_conn.commit()
 
     # Verify the seed has match data
@@ -2707,10 +2750,15 @@ def sync_fetch_seed():
                 out_f.write(chunk)
         conn.close()
 
+        # Keep this device's own identity + live-sync wiring across the reload
+        saved = _capture_preserve_settings(tdb)
+
         # Close existing connection, replace database, reconnect
         tdb.conn.close()
         shutil.move(tmp_path, db_path)
         tdb.connect()
+        _restore_preserve_settings(tdb, saved)
+        _restart_worker_if_slave(tdb)
 
         # Clear thread-local cache so other threads pick up the new DB
         if hasattr(db_local, 'db'):
@@ -2781,6 +2829,9 @@ def sync_load_seed():
             flash(msg, 'error')
             return redirect(url_for('sync_dashboard'))
 
+        # Keep this device's own identity + live-sync wiring across the reload
+        saved = _capture_preserve_settings(tdb)
+
         # Close existing connection, remove stale WAL/SHM files, replace database
         tdb.conn.close()
         for suffix in ('-wal', '-shm', '-journal'):
@@ -2794,6 +2845,8 @@ def sync_load_seed():
 
         # Reconnect on this thread to verify
         new_db = get_db()
+        _restore_preserve_settings(new_db, saved)
+        _restart_worker_if_slave(new_db)
 
         # Auto-select the match from the seed
         matches = new_db.list_matches()
