@@ -1411,7 +1411,14 @@ def api_score():
             is_sdq, is_dnf,
             changed_by=changedBy if existing else None
         )
-        
+
+        # Live-sync: queue this score for the master when this tablet is a
+        # slave.  No-op in any other mode; failures are swallowed internally.
+        _live_enqueue('score', state.current_match_id, shooter_alias, stage_num,
+                      raw_time=float(raw_time), misses=int(misses),
+                      penalties=int(penalties), bonus=int(bonus),
+                      is_sdq=is_sdq, is_dnf=is_dnf)
+
         # Log to audit file
         match = db.get_match(state.current_match_id)
         match_name = match['match_name'] if match else f"match_{state.current_match_id}"

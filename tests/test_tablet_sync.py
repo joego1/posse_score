@@ -95,3 +95,23 @@ def test_ping_master_returns_ms(db, monkeypatch):
     monkeypatch.setattr("requests.post", lambda *a, **k: R())
     ms = tablet_sync.ping_master(lambda: db)
     assert isinstance(ms, int) and ms >= 0
+
+
+def test_idle_drain_clears_stale_last_err(db, monkeypatch):
+    """An empty outbox must not leave a stale 'sync error' pinned on the tablet."""
+    _reset()
+    db.setMasterUrl("http://master:5000")
+
+    def fake_ping(getter, timeout=5):
+        # Mirror the real ping's SUCCESS side effect so the assertion below
+        # tests drain_once's behaviour, not the network.
+        tablet_sync._set(master_reachable=True, ping_ms=5,
+                         last_err=None, last_ping_err=None)
+        return 5
+
+    monkeypatch.setattr(tablet_sync, "ping_master", fake_ping)
+    tablet_sync._set(last_err="no master_url configured")   # stale, from an earlier drain
+    assert tablet_sync.drain_once(lambda: db) == 0
+    st = tablet_sync.get_state()
+    assert st["last_err"] is None
+    assert st["master_reachable"] is True

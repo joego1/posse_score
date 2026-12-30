@@ -124,6 +124,11 @@ def drain_once(db_getter, backup_dir=None, timeout=8):
         return 0
     rows = db.getPendingEvents(limit=200)
     if not rows:
+        # Nothing to send: still refresh the heartbeat so master_reachable and
+        # last_err reflect the CURRENT state instead of a stale value from an
+        # earlier drain (e.g. "no master_url configured" before the URL was
+        # saved).  This also keeps this tablet visible on the master's comms view.
+        ping_master(db_getter)
         _set(pending=0)
         return 0
 

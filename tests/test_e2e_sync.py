@@ -150,3 +150,47 @@ def test_failure_path_backs_up_and_retains(wired, tmp_path):
     files = list(backup_dir.iterdir())
     assert any(f.name.endswith('.jsonl') for f in files)
     assert any(f.name.endswith('.db') for f in files)
+
+
+def test_api_score_enqueues_when_slave(wired, monkeypatch):
+    """Regression: the scoring UI saves via POST /api/score.  On a slave that
+    route MUST enqueue the score for the master; before the fix it scored
+    locally but never enqueued, so the master received nothing.
+
+    Uses one web_server module with a switchable get_db so the slave's score
+    route and the master's collector both resolve to the right DB (collector
+    does ``from web_server import get_db`` at call time, so reloading web_server
+    would hijack it)."""
+    master, slave, client, ts = wired
+    import web_server
+    _wire(monkeypatch, ts, client)            # slave drain -> master test client
+
+    holder = {'db': slave}                    # switch this per phase below
+    monkeypatch.setattr(web_server, 'get_db', lambda: holder['db'])
+
+    slave.setDeviceRole('slave')
+    slave.setSetting('live_sync_mode', 'slave')
+    slave.setSetting('device_id', 'slaveA')
+    slave.setMasterUrl('http://master')
+    mid = slave.list_matches()[0]['match_id']
+    sid = next(r['shooter_id'] for r in slave.get_posse_roster(mid)
+               if r['alias'] == 'DUSTY')
+    slave.setNavState(match_id=mid, stage=1, posse=1,
+                      shooter_id=sid, shooter_alias='DUSTY')
+
+    # Phase 1: slave scores via the real route -> must enter the outbox.
+    assert slave.countPending() == 0
+    r = client.post('/api/score', json={
+        'shooter_alias': 'DUSTY', 'stage': 1, 'raw_time': 30.0,
+        'misses': 0, 'penalties': 0, 'bonus': 0,
+        'is_sdq': False, 'is_dnf': False, 'scorer': 'tester',
+    })
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json().get('success')
+    assert slave.countPending() == 1
+    assert slave.getPendingEvents()[0]['event_type'] == 'score'
+
+    # Phase 2: drain it into the master's collector over the in-process transport.
+    holder['db'] = master
+    assert ts.drain_once(lambda: slave) == 1
+    assert master.incomingCount() == 1
