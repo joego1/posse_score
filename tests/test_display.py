@@ -42,6 +42,25 @@ def test_display_shows_scored_shooter(seeded_db, monkeypatch):
     assert b'under review' not in r.data
 
 
+def test_display_falls_back_to_latest_match_without_nav(seeded_db, monkeypatch):
+    """Regression: on a master whose nav_match_id was never set (match created
+    via the web UI, or DB carried over), /display MUST still render the match's
+    scores instead of an empty board."""
+    db, ctx = seeded_db
+    # NOTE: deliberately do NOT set nav state here.
+    _score(db, ctx, 'DUSTY', 1, 30.0)
+    c = _client(db, monkeypatch)
+    r = c.get('/display')
+    assert r.status_code == 200
+    assert b'DUSTY' in r.data
+    assert b'30.00' in r.data
+    # per-shooter breakdown resolves the same way
+    r2 = c.get('/display/shooter/DUSTY')
+    assert r2.status_code == 200
+    assert b'DUSTY' in r2.data
+    assert b'Stage 1' in r2.data
+
+
 def test_display_flag_badge(seeded_db, monkeypatch):
     db, ctx = seeded_db
     db.setNavState(match_id=ctx['match_id'])

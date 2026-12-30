@@ -2908,9 +2908,30 @@ def sync_get_db():
 # ======================================================================
 # Public read-only display (Phase 5)
 # ======================================================================
+def _resolve_display_match(tdb):
+    """Resolve which match the public display should show.
+
+    Prefer the operator's nav selection, but fall back to the most recently
+    created match.  Without the fallback a master whose nav_match_id was never
+    set (match created via the web UI, or the DB carried over from a previous
+    run) renders an empty "No scores yet" board even though ingested scores are
+    present in /results.
+    """
+    nav = tdb.getNavState() or {}
+    mid = nav.get('match_id')
+    if mid:
+        return mid
+    try:
+        row = tdb.conn.execute(
+            "SELECT match_id FROM matches ORDER BY match_id DESC LIMIT 1").fetchone()
+    except Exception:
+        row = None
+    return row[0] if row else None
+
+
 def _display_context(tdb):
     """Assemble the shared context for the public display pages."""
-    mid = tdb.getNavState().get('match_id')
+    mid = _resolve_display_match(tdb)
     match = tdb.get_match(mid) if mid else None
     results = tdb.get_match_results(mid) if mid else []
     show_flags = (tdb.getSetting('display_show_flags') or 'on').lower()
@@ -2939,7 +2960,7 @@ def display_shooter(alias):
     """Per-stage breakdown for a single shooter (public, read-only)."""
     tdb = get_db()
     match, _results, show_flags, _fa, _fd = _display_context(tdb)
-    mid = tdb.getNavState().get('match_id')
+    mid = _resolve_display_match(tdb)
     stages = []
     if mid:
         stages = [r for r in tdb.get_stage_results(mid) if r['alias'] == alias]
