@@ -1646,9 +1646,18 @@ class PosseScoringDB:
         self.setSetting('device_name', (name or '').strip() or None)
 
     def getMasterUrl(self):
-        """Master collector base URL, e.g. http://192.168.0.200:5000 (no trailing slash)."""
+        """Master collector base URL, e.g. http://192.168.0.200:5000 (no trailing slash).
+
+        Tolerates a bare ``host:port`` (no scheme) by assuming http:// so a URL
+        typed as ``192.168.0.200:5000`` still works with requests.
+        """
         url = self.getSetting('master_url')
-        return url.rstrip('/') if url else None
+        if not url:
+            return None
+        url = url.strip().rstrip('/')
+        if url and '://' not in url:
+            url = 'http://' + url
+        return url
 
     def setMasterUrl(self, url):
         self.setSetting('master_url', (url or '').strip().rstrip('/') or None)

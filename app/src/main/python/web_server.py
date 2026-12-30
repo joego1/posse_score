@@ -2345,7 +2345,7 @@ def sync_status():
         'posse': tdb.getAssignedPosse(),
         'pending': tdb.countPending(),
     })
-    return jsonify(_cors_json(st))
+    return _cors_json(st)
 
 
 def _cors_json(obj):
