@@ -14,6 +14,20 @@ def test_device_name_defaults_to_id(db):
     assert db.getDeviceName() == "Posse 3 Tablet"
 
 
+def test_device_name_defaults_by_role_and_posse(db):
+    db.setDeviceRole("master")
+    assert db.getDeviceName() == "m1"
+    db.setDeviceRole("slave", 1)
+    assert db.getDeviceName() == "p1"
+    db.setDeviceRole("slave", 4)
+    assert db.getDeviceName() == "p4"
+    # explicit name wins, clearing reverts to the derived default
+    db.setDeviceName("Front Table")
+    assert db.getDeviceName() == "Front Table"
+    db.setDeviceName("")
+    assert db.getDeviceName() == "p4"
+
+
 def test_master_url_roundtrip(db):
     assert db.getMasterUrl() is None
     db.setMasterUrl("http://192.168.0.200:5000/")

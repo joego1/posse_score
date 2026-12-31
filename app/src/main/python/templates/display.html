@@ -76,9 +76,9 @@
       <td class="num muted">{{ e.clock or '—' }}</td>
       <td class="num">{{ e.posse_number if e.posse_number is not none else '—' }}</td>
       <td>{{ e.alias or '—' }}
-        {%- if e.is_sdq %}<span class="flag sdq">SDQ</span>
-        {%- elif e.is_dnf %}<span class="flag sdq">DNF</span>
-        {%- elif e.kind == 'mdq' %}<span class="flag sdq">MDQ</span>{% endif %}
+        {%- if e.kind == 'mdq' %}<span class="flag sdq">MDQ</span>
+        {%- elif e.is_sdq %}<span class="flag sdq">SDQ</span>
+        {%- elif e.is_dnf %}<span class="flag sdq">DNF</span>{% endif %}
         {%- if show_flags != 'off' and e.flag %}<span class="flag">UNDER REVIEW{% if e.flag_count > 1 %} &times;{{ e.flag_count }}{% endif %}{% if show_flags == 'details' %} <span class="muted">— {{ e.flag }}</span>{% endif %}</span>{% endif %}
       </td>
       <td><span class="dev" style="background: {{ device_color.get(label, '#607d8b') }};">{{ label }}</span>

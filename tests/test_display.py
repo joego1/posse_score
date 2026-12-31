@@ -94,6 +94,20 @@ def test_display_annotates_each_device(seeded_db, monkeypatch):
     assert b'SLIM' in r.data
 
 
+def test_display_hides_raw_device_number(seeded_db, monkeypatch):
+    """An unnamed slave that sends a raw dev-xxxx id shows its posse-derived
+    name on the public display, never the device number."""
+    db, ctx = seeded_db
+    db.setNavState(match_id=ctx['match_id'])
+    db.recordIncomingEvent(
+        _event(ctx['match_id'], device_id='dev-abc123', device_name='dev-abc123',
+               posse=1, seq=1))
+    c = _client(db, monkeypatch)
+    r = c.get('/display')
+    assert b'dev-abc123' not in r.data
+    assert b'>p1<' in r.data
+
+
 def test_display_sdq_flag(seeded_db, monkeypatch):
     db, ctx = seeded_db
     db.setNavState(match_id=ctx['match_id'])
@@ -101,6 +115,17 @@ def test_display_sdq_flag(seeded_db, monkeypatch):
     c = _client(db, monkeypatch)
     r = c.get('/display')
     assert b'SDQ' in r.data
+
+
+def test_display_mdq_flag_not_sdq(seeded_db, monkeypatch):
+    """A local MDQ writes a 999/is_sdq sentinel row; /display must show MDQ."""
+    db, ctx = seeded_db
+    db.setNavState(match_id=ctx['match_id'])
+    db.set_shooter_mdq(ctx['match_id'], ctx['shooter_a_id'], 1, reason='test')
+    c = _client(db, monkeypatch)
+    r = c.get('/display')
+    assert b'MDQ' in r.data
+    assert b'SDQ' not in r.data
 
 
 def test_display_posse_comes_from_roster(seeded_db, monkeypatch):

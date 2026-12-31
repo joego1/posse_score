@@ -425,33 +425,17 @@ def add_shooter():
     
     try:
         tdb = get_db()
-        # Check if shooter exists in database
-        shooter = db.get_shooter_by_alias(alias)
-        
-        if not shooter:
-            # Create new shooter
-            cursor = tdb.conn.execute(
-                "INSERT INTO shooters (alias, category) VALUES (?, ?)",
-                (alias, category)
-            )
-            shooter_id = cursor.lastrowid
-        else:
-            shooter_id = shooter['shooter_id']
-        
-        # Get current max order for this posse
-        cursor = tdb.conn.execute(
-            "SELECT COALESCE(MAX(shooting_order), 0) FROM match_shooters WHERE match_id = ? AND posse_number = ?",
-            (state.current_match_id, posse)
-        )
-        max_order = cursor.fetchone()[0]
-        
-        # Add to match
-        tdb.conn.execute(
-            "INSERT OR IGNORE INTO match_shooters (match_id, shooter_id, posse_number, shooting_order) VALUES (?, ?, ?, ?)",
-            (state.current_match_id, shooter_id, posse, max_order + 1)
-        )
-        tdb.conn.commit()
-        
+        shooter_id = tdb.registerShooterInMatch(
+            state.current_match_id, alias, category=category, posse_number=posse)
+        row = tdb.conn.execute(
+            "SELECT shooting_order FROM match_shooters WHERE match_id = ? AND shooter_id = ?",
+            (state.current_match_id, shooter_id)).fetchone()
+        order = row[0] if row else 1
+        # Tell the master about a shooter added on a slave (no-op otherwise).
+        from tablet_sync import maybe_enqueue_roster
+        maybe_enqueue_roster(tdb, state.current_match_id, alias, category=category,
+                             posse_number=posse, shooting_order=order)
+
         flash(f'Added {alias} to Posse {posse}', 'success')
         
     except Exception as e:
@@ -500,36 +484,24 @@ def add_multiple_shooters():
     added = 0
     try:
         tdb = get_db()
-        # Get current max order for this posse
-        cursor = tdb.conn.execute(
-            "SELECT COALESCE(MAX(shooting_order), 0) FROM match_shooters WHERE match_id = ? AND posse_number = ?",
-            (state.current_match_id, posse)
-        )
-        order = cursor.fetchone()[0]
+        from tablet_sync import maybe_enqueue_roster
         
         for alias in aliases:
-            # Check if shooter exists
-            shooter = db.get_shooter_by_alias(alias)
-            
-            if not shooter:
-                # Create new shooter
-                cursor = tdb.conn.execute(
-                    "INSERT INTO shooters (alias) VALUES (?)",
-                    (alias,)
-                )
-                shooter_id = cursor.lastrowid
-            else:
-                shooter_id = shooter['shooter_id']
-            
-            # Add to match
-            order += 1
-            tdb.conn.execute(
-                "INSERT OR IGNORE INTO match_shooters (match_id, shooter_id, posse_number, shooting_order) VALUES (?, ?, ?, ?)",
-                (state.current_match_id, shooter_id, posse, order)
-            )
+            was_on_roster = tdb.conn.execute(
+                "SELECT 1 FROM match_shooters ms JOIN shooters s ON ms.shooter_id = s.shooter_id "
+                "WHERE ms.match_id = ? AND UPPER(s.alias) = UPPER(?)",
+                (state.current_match_id, alias)).fetchone()
+            shooter_id = tdb.registerShooterInMatch(
+                state.current_match_id, alias, posse_number=posse)
+            row = tdb.conn.execute(
+                "SELECT shooting_order FROM match_shooters WHERE match_id = ? AND shooter_id = ?",
+                (state.current_match_id, shooter_id)).fetchone()
+            order = row[0] if row else 1
+            if not was_on_roster:
+                maybe_enqueue_roster(tdb, state.current_match_id, alias,
+                                     posse_number=posse, shooting_order=order)
             added += 1
         
-        tdb.conn.commit()
         flash(f'Added {added} shooters to Posse {posse}', 'success')
         
     except Exception as e:
@@ -2208,7 +2180,7 @@ def command_complete():
     shooter_cmds = ['as', 'add_shooter', 's', 'shooter', 'score', 'sc',
                     'es', 'edit_shooter', 'ds', 'delete_shooter',
                     'rs', 'remove_shooter', 'ms', 'move_shooter',
-                    'cp', 'change_posse']
+                    'cp', 'change_posse', 'shadow_delete']
 
     if cmd in shooter_cmds and len(parts) >= 2:
         # Autocomplete the alias argument
@@ -2283,6 +2255,7 @@ def sync_dashboard():
                           master_url=tdb.getMasterUrl() or '',
                           device_id=tdb.getDeviceId(),
                           device_name=tdb.getDeviceName(),
+                          device_name_custom=tdb.getSetting('device_name') or '',
                           pending=tdb.countPending(),
                           local_ip=get_local_ip(),
                           display_show_flags=tdb.getSetting('display_show_flags') or 'on',
@@ -2316,9 +2289,10 @@ def sync_config():
     master_url = (request.form.get('master_url') or '').strip().rstrip('/')
     if master_url:
         tdb.setMasterUrl(master_url)
-    name = (request.form.get('device_name') or '').strip()
-    if name:
-        tdb.setDeviceName(name)
+    if 'device_name' in request.form:
+        # Empty clears the explicit name so the role/posse default (m1 / pN)
+        # takes over again.
+        tdb.setDeviceName((request.form.get('device_name') or '').strip())
     interval_raw = (request.form.get('live_sync_interval') or '').strip()
     if interval_raw:
         tdb.setSetting('live_sync_interval', interval_raw)

@@ -352,3 +352,29 @@ CREATE TABLE IF NOT EXISTS audit_flags (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_flags_open
     ON audit_flags(resolved_at) WHERE resolved_at IS NULL;
+
+-- Collector before/after score log: exact score entry applied per event.
+-- before_* are NULL when the event created a new score.
+CREATE TABLE IF NOT EXISTS score_entry_log (
+    log_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id          TEXT,
+    device_id         TEXT,
+    device_name       TEXT,
+    shooter_alias     TEXT,
+    stage_number      INTEGER,
+    before_time       REAL,
+    before_misses     INTEGER,
+    before_penalties  INTEGER,
+    before_bonus      INTEGER,
+    before_sdq        INTEGER DEFAULT 0,
+    before_dnf        INTEGER DEFAULT 0,
+    after_time        REAL,
+    after_misses      INTEGER,
+    after_penalties   INTEGER,
+    after_bonus       INTEGER,
+    after_sdq         INTEGER DEFAULT 0,
+    after_dnf         INTEGER DEFAULT 0,
+    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_score_entry_log_created
+    ON score_entry_log(created_at);

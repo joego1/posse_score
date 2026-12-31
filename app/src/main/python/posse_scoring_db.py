@@ -125,6 +125,38 @@ class PosseScoringDB:
             """)
             self.conn.execute("CREATE INDEX idx_audit_score ON score_audit_log(score_id)")
 
+        # Check for score_entry_log table (collector before/after score log)
+        cursor = self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='score_entry_log'"
+        )
+        if not cursor.fetchone():
+            print("Creating score_entry_log table...")
+            self.conn.execute("""
+                CREATE TABLE score_entry_log (
+                    log_id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id          TEXT,
+                    device_id         TEXT,
+                    device_name       TEXT,
+                    shooter_alias     TEXT,
+                    stage_number      INTEGER,
+                    before_time       REAL,
+                    before_misses     INTEGER,
+                    before_penalties  INTEGER,
+                    before_bonus      INTEGER,
+                    before_sdq        INTEGER DEFAULT 0,
+                    before_dnf        INTEGER DEFAULT 0,
+                    after_time        REAL,
+                    after_misses      INTEGER,
+                    after_penalties   INTEGER,
+                    after_bonus       INTEGER,
+                    after_sdq         INTEGER DEFAULT 0,
+                    after_dnf         INTEGER DEFAULT 0,
+                    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            self.conn.execute(
+                "CREATE INDEX idx_score_entry_log_created ON score_entry_log(created_at)")
+
         # Check for shadow_shooters table (persistent shooter registry)
         cursor = self.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_shooters'"
@@ -467,11 +499,33 @@ class PosseScoringDB:
         self.conn.commit()
 
     def delete_shooter(self, shooter_id: int):
-        """Delete a shooter and all their data"""
-        # Foreign keys (ON DELETE CASCADE) should handle related data if schema supports it
-        # But let's check schema or just exec delete
+        """Delete a shooter and all their scores from ALL matches.
+
+        Does NOT touch shadow_shooters (the persistent registry): use
+        delete_shadow_shooter() to remove the registry entry independently.
+        """
+        self.conn.execute(
+            "DELETE FROM stage_scores WHERE shooter_id = ?", (shooter_id,))
+        self.conn.execute(
+            "DELETE FROM match_shooters WHERE shooter_id = ?", (shooter_id,))
         self.conn.execute("DELETE FROM shooters WHERE shooter_id = ?", (shooter_id,))
         self.conn.commit()
+
+    def remove_shooter_from_match(self, match_id: int, shooter_id: int):
+        """Remove a shooter from ONE match (roster row + that match's scores).
+
+        The global shooters row and the shadow_shooters registry entry are
+        left intact.  Removing from the registry is a separate operation
+        (delete_shadow_shooter).
+        """
+        self.conn.execute(
+            "DELETE FROM stage_scores WHERE match_id = ? AND shooter_id = ?",
+            (match_id, shooter_id))
+        cursor = self.conn.execute(
+            "DELETE FROM match_shooters WHERE match_id = ? AND shooter_id = ?",
+            (match_id, shooter_id))
+        self.conn.commit()
+        return cursor.rowcount
 
     def get_shooter_by_alias(self, alias: str) -> Optional[Dict]:
         """Get shooter by alias"""
@@ -637,7 +691,72 @@ class PosseScoringDB:
                 shooter.get('email'),
                 match_date
             )
-    
+
+    # ==================================================================
+    # Live-sync: roster helpers (walk-on shooters, alias-keyed)
+    # ==================================================================
+    def registerShooterInMatch(self, match_id, alias, full_name=None,
+                               sass_number=None, category=None, email=None,
+                               posse_number=1, shooting_order=0):
+        """Idempotent: ensure the shooter exists and is on the match roster.
+
+        Existing match_shooters rows are never modified (posse/order stay as
+        first set).  Returns the local shooter_id.
+        """
+        sid = self.add_shooter(alias, full_name, sass_number, category, email)
+        existing = self.conn.execute(
+            "SELECT 1 FROM match_shooters WHERE match_id = ? AND shooter_id = ?",
+            (match_id, sid)).fetchone()
+        if existing:
+            return sid
+        order = shooting_order
+        if not order:
+            row = self.conn.execute(
+                "SELECT COALESCE(MAX(shooting_order), 0) + 1 FROM match_shooters "
+                "WHERE match_id = ? AND posse_number = ?",
+                (match_id, posse_number)).fetchone()
+            order = row[0] if row else 1
+        self.add_shooter_to_match(match_id, sid, posse_number, order)
+        return sid
+
+    def getMatchRosterForSync(self, match_id):
+        """Return (revision, entries) for a match roster.
+
+        Entries are alias-keyed dicts (identity across devices is the alias,
+        not the local shooter_id).
+        """
+        import hashlib
+        import json as _json
+        rows = self.conn.execute(
+            "SELECT s.alias, s.full_name, s.sass_number, s.category, s.email, "
+            "       ms.posse_number, ms.shooting_order "
+            "FROM match_shooters ms JOIN shooters s ON ms.shooter_id = s.shooter_id "
+            "WHERE ms.match_id = ? ORDER BY s.alias COLLATE NOCASE",
+            (match_id,)).fetchall()
+        entries = [dict(r) for r in rows]
+        rev = hashlib.sha1(
+            _json.dumps(entries, sort_keys=True).encode()).hexdigest()[:12]
+        return rev, entries
+
+    def applyRosterDelta(self, match_id, entries):
+        """Add-only merge of roster entries from the master.
+
+        Missing shooters are added; existing shooters keep their local
+        metadata, posse and order.  Returns count of newly created shooters.
+        """
+        added = 0
+        for e in entries or []:
+            alias = (e.get('alias') or '').strip()
+            if not alias:
+                continue
+            if self.get_shooter_by_alias(alias) is None:
+                added += 1
+            self.registerShooterInMatch(
+                match_id, alias, e.get('full_name'), e.get('sass_number'),
+                e.get('category'), e.get('email'),
+                e.get('posse_number') or 1, e.get('shooting_order') or 0)
+        return added
+
     # =========================================
     # SHADOW SHOOTER OPERATIONS (Persistent Registry)
     # =========================================
@@ -1639,8 +1758,21 @@ class PosseScoringDB:
         return did
 
     def getDeviceName(self):
-        """Friendly device name (shown on the master)."""
-        return self.getSetting('device_name') or self.getDeviceId()
+        """Friendly device name (shown on the public display).
+
+        Explicit name if set, otherwise derived from role/posse:
+        master -> 'm1', slave posse N -> 'pN'.  Falls back to the raw device id
+        only when neither role nor posse has been configured yet.
+        """
+        name = (self.getSetting('device_name') or '').strip()
+        if name:
+            return name
+        if self.getDeviceRole() == 'master':
+            return 'm1'
+        posse = self.getAssignedPosse()
+        if posse:
+            return 'p%d' % posse
+        return self.getDeviceId()
 
     def setDeviceName(self, name):
         self.setSetting('device_name', (name or '').strip() or None)
@@ -1790,6 +1922,139 @@ class PosseScoringDB:
             d['age_sec'] = age
             d['comms_state'] = 'up' if age is not None and age <= stale else (
                 'stale' if age is not None and age <= stale * 3 else 'down')
+            d['device_label'] = self.friendlyDeviceName(
+                d.get('device_id'), d.get('device_name'), d.get('posse'))
+            out.append(d)
+        return out
+
+    def friendlyDeviceName(self, device_id=None, device_name=None,
+                           posse=None, alias=None, match_id=None):
+        """Resolve a human-readable device name. Never returns a raw dev-xxxx id."""
+        name = (device_name or '').strip()
+        if name and not name.startswith('dev-'):
+            return name
+        if device_id:
+            row = self.conn.execute(
+                "SELECT device_name, posse FROM sync_devices WHERE device_id=?",
+                (device_id,)).fetchone()
+            if row:
+                rname = (row['device_name'] or '').strip()
+                if rname and not rname.startswith('dev-'):
+                    return rname
+                if posse is None:
+                    posse = row['posse']
+        if posse is None and alias:
+            try:
+                q = ("SELECT ms.posse_number FROM match_shooters ms "
+                     "JOIN shooters s ON ms.shooter_id = s.shooter_id "
+                     "WHERE s.alias = ?")
+                params = [alias]
+                if match_id:
+                    q += " AND ms.match_id = ?"
+                    params.append(match_id)
+                q += " LIMIT 1"
+                row = self.conn.execute(q, params).fetchone()
+                if row:
+                    posse = row['posse_number']
+            except Exception:
+                pass
+        if posse:
+            return 'p%d' % posse
+        return '?'
+
+    def logScoreEntry(self, ev, before, after, match_id=None):
+        """Record an applied score event with its exact before/after values.
+
+        `before` is the existing stage_scores row (or None for a new score);
+        `after` is the dict of values the event applied. Device name is stored
+        friendly (never the raw device id).
+        """
+        label = self.friendlyDeviceName(
+            device_id=ev.get('device_id'), device_name=ev.get('device_name'),
+            posse=ev.get('posse'), alias=ev.get('shooter_alias'),
+            match_id=match_id)
+        b = before or {}
+        a = after or {}
+        self.conn.execute(
+            "INSERT INTO score_entry_log "
+            "(event_id, device_id, device_name, shooter_alias, stage_number, "
+            " before_time, before_misses, before_penalties, before_bonus, "
+            " before_sdq, before_dnf, "
+            " after_time, after_misses, after_penalties, after_bonus, "
+            " after_sdq, after_dnf) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ev.get('event_id'), ev.get('device_id'), label,
+             ev.get('shooter_alias'), ev.get('stage_number'),
+             b.get('raw_time'), b.get('misses'), b.get('penalties'),
+             b.get('bonus'), 1 if b.get('is_sdq') else 0,
+             1 if b.get('is_dnf') else 0,
+             a.get('raw_time'), a.get('misses'), a.get('penalties'),
+             a.get('bonus'), 1 if a.get('is_sdq') else 0,
+             1 if a.get('is_dnf') else 0))
+        self.conn.commit()
+
+    def getScoreEntryLog(self, limit=100):
+        """Newest-first before/after score entries for the collector dashboard."""
+        from datetime import datetime, timezone
+        try:
+            limit = int(limit)
+        except Exception:
+            limit = 100
+
+        def _fmt_time(t):
+            if t is None:
+                return None
+            try:
+                f = float(t)
+            except Exception:
+                return str(t)
+            if f == int(f):
+                return str(int(f))
+            return ('%.2f' % f).rstrip('0').rstrip('.')
+
+        def _fmt(row, prefix):
+            t = row.get(prefix + '_time')
+            if t is None:
+                return None
+            # set_shooter_mdq stores the MDQ sentinel as raw_time=999, sdq=1.
+            if row.get(prefix + '_sdq') and t == 999:
+                return 'MDQ'
+            s = '%s %s %s %s' % (
+                _fmt_time(t),
+                row.get(prefix + '_misses') or 0,
+                row.get(prefix + '_penalties') or 0,
+                row.get(prefix + '_bonus') or 0)
+            flags = []
+            if row.get(prefix + '_sdq'):
+                flags.append('SDQ')
+            if row.get(prefix + '_dnf'):
+                flags.append('DNF')
+            if flags:
+                s += ' ' + '/'.join(flags)
+            return s
+
+        rows = self.conn.execute(
+            "SELECT * FROM score_entry_log ORDER BY log_id DESC LIMIT ?",
+            (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            ts = d.get('created_at')
+            try:
+                dt = datetime.strptime(str(ts)[:19], '%Y-%m-%d %H:%M:%S')
+                dt = dt.replace(tzinfo=timezone.utc).astimezone()
+                d['time_local'] = dt.strftime('%Y-%m-%d %H:%M:%S')
+                d['clock'] = dt.strftime('%H:%M:%S')
+            except Exception:
+                d['time_local'] = ts
+                d['clock'] = ts
+            d['before_text'] = _fmt(d, 'before')
+            d['after_text'] = _fmt(d, 'after')
+            # Never expose a raw dev-xxxx label.
+            if not d.get('device_name') or str(d['device_name']).startswith('dev-'):
+                d['device_name'] = self.friendlyDeviceName(
+                    d.get('device_id'), d.get('device_name'),
+                    alias=d.get('shooter_alias'))
             out.append(d)
         return out
 
@@ -1857,10 +2122,13 @@ class PosseScoringDB:
         try:
             lq = ("SELECT ss.raw_time, ss.misses, ss.penalties, ss.bonus, "
                   "ss.is_sdq, ss.is_dnf, ss.scored_at, s.alias AS alias, "
-                  "st.stage_number AS stage_number "
+                  "st.stage_number AS stage_number, "
+                  "COALESCE(ms.is_mdq, 0) AS is_mdq, ms.mdq_stage AS mdq_stage "
                   "FROM stage_scores ss "
                   "JOIN shooters s ON ss.shooter_id = s.shooter_id "
                   "JOIN stages st ON ss.stage_id = st.stage_id "
+                  "LEFT JOIN match_shooters ms ON ms.match_id = ss.match_id "
+                  "  AND ms.shooter_id = ss.shooter_id "
                   "WHERE ss.source_device_id IS NULL")
             lp = ()
             if match_id:
@@ -1869,9 +2137,13 @@ class PosseScoringDB:
             for r in self.conn.execute(lq, lp).fetchall():
                 d = dict(r)
                 alias = d.get('alias')
+                # An MDQ writes a stage_scores row with is_sdq=1 raw_time=999
+                # at the MDQ stage; mark it as MDQ, not SDQ.
+                is_mdq = bool(d.get('is_mdq')) and \
+                    d.get('mdq_stage') == d.get('stage_number')
                 clock, epoch = _clock(d.get('scored_at'))
                 feed.append({
-                    'src': 'local', 'kind': 'score',
+                    'src': 'local', 'kind': 'mdq' if is_mdq else 'score',
                     'clock': clock, 'epoch': epoch,
                     'posse_number': posse_by_alias.get(alias),
                     'alias': alias, 'device_label': local_label,
@@ -1879,7 +2151,7 @@ class PosseScoringDB:
                     'stage_number': d.get('stage_number'),
                     'raw_time': d.get('raw_time'), 'misses': d.get('misses'),
                     'penalties': d.get('penalties'), 'bonus': d.get('bonus'),
-                    'is_sdq': bool(d.get('is_sdq')),
+                    'is_sdq': bool(d.get('is_sdq')) and not is_mdq,
                     'is_dnf': bool(d.get('is_dnf')),
                 })
         except Exception:
@@ -1906,11 +2178,16 @@ class PosseScoringDB:
             if posse is None:
                 posse = p.get('posse')
             clock, epoch = _clock(d.get('received_at'))
+            dev_label = (d.get('device_name') or '').strip()
+            if not dev_label or dev_label.startswith('dev-'):
+                # Never surface the raw device number on the public display;
+                # fall back to the posse-derived name when the slave had no name.
+                dev_label = ('p%d' % posse) if posse else '?'
             feed.append({
                 'src': 'remote', 'kind': d.get('event_type') or p.get('type'),
                 'clock': clock, 'epoch': epoch,
                 'posse_number': posse, 'alias': alias,
-                'device_label': d.get('device_name') or d.get('device_id') or '?',
+                'device_label': dev_label,
                 'device_id': d.get('device_id'),
                 'stage_number': d.get('stage_number'),
                 'raw_time': p.get('raw_time'), 'misses': p.get('misses'),

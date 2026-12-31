@@ -1706,32 +1706,39 @@ class PosseScoringShell(cmd.Cmd):
 
     def do_delete_shooter(self, arg):
         """
-        Delete shooter from DATABASE: delete_shooter <alias>
-        WARNING: This deletes the shooter and ALL their scores from ALL matches.
+        Delete shooter from CURRENT MATCH: delete_shooter <alias>
+        Removes the shooter and their scores from the current match only.
+        The shooter record and shadow registry entry are kept.
         """
         if not arg:
             print("Usage: delete_shooter <alias>")
             return
-            
+        if not self.current_match_id:
+            print("No match selected")
+            return
+
         alias = arg.strip()
         shooter = self.db.get_shooter_by_alias(alias)
-        
+
         if not shooter:
              print(f"Shooter '{alias}' not found.")
              return
-             
-        print(f"WARNING: You are about to delete '{shooter['alias']}' from the database.")
-        print("This will remove them from ALL matches and delete ALL their scores.")
+
+        print(f"WARNING: You are about to delete '{shooter['alias']}' from the current match.")
+        print("This will remove them and their scores from THIS match only.")
         confirm = input("Are you sure you want to proceed? (type 'yes' to confirm): ")
-        
+
         if confirm == 'yes':
             try:
-                self.db.delete_shooter(shooter['shooter_id'])
-                if self.current_shooter_id == shooter['shooter_id']:
-                    self.current_shooter_id = None
-                    self.current_shooter_alias = None
-                    self._update_prompt()
-                print(f"Shooter '{alias}' deleted.")
+                removed = self.db.remove_shooter_from_match(self.current_match_id, shooter['shooter_id'])
+                if removed:
+                    if self.current_shooter_id == shooter['shooter_id']:
+                        self.current_shooter_id = None
+                        self.current_shooter_alias = None
+                        self._update_prompt()
+                    print(f"Shooter '{alias}' deleted from current match. (Shooter and shadow registry entry kept)")
+                else:
+                    print(f"Shooter '{alias}' is not in the current match")
             except Exception as e:
                 print(f"Error deleting shooter: {e}")
         else:
@@ -1759,8 +1766,15 @@ class PosseScoringShell(cmd.Cmd):
         confirm = input(f"Remove {alias} and ALL scores from this match? (y/N) ")
         if confirm.lower() == 'y':
             try:
-                self.db.remove_shooter_from_match(self.current_match_id, shooter['shooter_id'])
-                print(f"Removed {alias} from match")
+                removed = self.db.remove_shooter_from_match(self.current_match_id, shooter['shooter_id'])
+                if removed:
+                    print(f"Removed {alias} from match (shadow registry entry kept)")
+                else:
+                    print(f"{alias} is not in the current match")
+                if self.current_shooter_id == shooter['shooter_id']:
+                    self.current_shooter_id = None
+                    self.current_shooter_alias = None
+                    self._update_prompt()
             except Exception as e:
                 print(f"Error removing shooter: {e}")
 
@@ -2145,6 +2159,21 @@ class PosseScoringShell(cmd.Cmd):
                 next_order
             )
             print(f"Added {alias} to Posse {self.current_posse}")
+
+            # Walk-on sync: tell the master about this shooter (no-op on master).
+            try:
+                from tablet_sync import maybe_enqueue_roster
+                srow = self.db.get_shooter_by_alias(alias) or {}
+                maybe_enqueue_roster(
+                    self.db, self.current_match_id, srow.get('alias') or alias,
+                    full_name=srow.get('full_name'),
+                    sass_number=srow.get('sass_number'),
+                    category=srow.get('category'),
+                    email=srow.get('email'),
+                    posse_number=self.current_posse,
+                    shooting_order=next_order)
+            except Exception:
+                pass
             
             # Refresh roster cache if we had one? No, we query DB directly.
             
@@ -4433,7 +4462,7 @@ class PosseScoringShell(cmd.Cmd):
                 ("next, n [score]",            "Select next unscored shooter"),
                 ("roster, r",                  "Show posse roster"),
                 ("edit_shooter, es <alias>",   "Edit shooter details"),
-                ("delete_shooter, ds <alias>", "Delete from database"),
+                ("delete_shooter, ds <alias>", "Delete from current match"),
                 ("remove_shooter, rs <alias>", "Remove from match"),
                 ("move_shooter, ms <alias> <p>", "Move to posse"),
                 ("change_posse, cp <alias> <p>", "Change posse"),

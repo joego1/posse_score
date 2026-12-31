@@ -27,8 +27,8 @@
         <tbody>
             {% for d in devices %}
             <tr>
-                <td>{{ d.device_name or d.device_id }}
-                    <div style="color:#888; font-size:0.8em;">{{ d.device_id }}{% if d.ip_addr %} · {{ d.ip_addr }}{% endif %}</div>
+                <td>{{ d.device_label or d.device_name or '?' }}
+                    {% if d.ip_addr %}<div style="color:#888; font-size:0.8em;">{{ d.ip_addr }}</div>{% endif %}
                 </td>
                 <td>{{ d.posse if d.posse is not none else '—' }}</td>
                 <td>{{ d.last_ping_at or d.last_seen or '—' }}</td>
@@ -91,6 +91,43 @@
     </table>
     {% else %}
     <p style="color: #4CAF50;">✓ No open flags.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h2>📝 Score Entry Log (before → after)</h2>
+    <p style="color: #888; font-size: 0.85em; margin-top: 0;">
+        Every score event applied by the collector. Each value is
+        <strong>time misses penalties bonus</strong>; before is blank for a new score.
+        Newest first.
+    </p>
+    {% if score_log %}
+    <table>
+        <thead>
+            <tr>
+                <th>Time</th>
+                <th>Device</th>
+                <th>Shooter</th>
+                <th>Stg</th>
+                <th>Before</th>
+                <th>After</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in score_log %}
+            <tr>
+                <td style="white-space:nowrap;">{{ r.time_local or '—' }}</td>
+                <td>{{ r.device_name or '?' }}</td>
+                <td>{{ r.shooter_alias or '—' }}</td>
+                <td>{{ r.stage_number if r.stage_number is not none else '—' }}</td>
+                <td style="font-family:monospace;">{{ r.before_text if r.before_text is not none else '—' }}</td>
+                <td style="font-family:monospace;">{{ r.after_text or '—' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No score events applied yet.</p>
     {% endif %}
 </div>
 

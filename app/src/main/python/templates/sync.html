@@ -55,13 +55,18 @@
             <option value="slave" {% if live_mode == 'slave' %}selected{% endif %}>Slave (push to master)</option>
             <option value="master" {% if live_mode == 'master' %}selected{% endif %}>Master (receive live)</option>
         </select>
+        <label style="color: #888; font-size: 0.9em; margin-top: 8px;">Device Name (shown on the public display)</label>
+        <input type="text" name="device_name" value="{{ device_name_custom }}" placeholder="Auto: {{ device_name }}">
+        <p style="color: #888; font-size: 0.8em; margin: 4px 0 0;">
+            Leave blank to use the default: master = m1, posse N = pN.
+        </p>
         <label style="color: #888; font-size: 0.9em; margin-top: 8px;">Master URL (slave only)</label>
         <input type="text" name="master_url" value="{{ master_url }}" placeholder="http://192.168.1.100:5000">
         <button type="submit" class="btn block" style="margin-top: 8px;">Save Live Sync Settings</button>
     </form>
 
     <div id="live_status" style="margin-top: 12px; font-size: 0.9em; color: #888;">
-        Device: <strong>{{ device_name }}</strong> (<code>{{ device_id }}</code>) &middot; Mode: {{ live_mode|upper }}
+        Device: <strong>{{ device_name }}</strong> &middot; Mode: {{ live_mode|upper }}
         {% if pending %} &middot; Pending: {{ pending }}{% endif %}
     </div>
     <div style="display: flex; gap: 8px; margin-top: 10px;">
@@ -82,7 +87,7 @@
                     var state_txt = s.last_err ? ('Error: ' + s.last_err)
                                 : (s.pending > 0 ? (s.pending + ' event(s) queued')
                                 : (s.last_push ? ('Last push ' + s.last_push) : 'Idle'));
-                    el.innerHTML = 'Device: <strong>' + s.device_name + '</strong> (' + s.device_id + ')' +
+                    el.innerHTML = 'Device: <strong>' + s.device_name + '</strong>' +
                         ' &middot; Mode: ' + (s.mode || 'off').toUpperCase() +
                         ' &middot; <span style="color:' + color + ';">' + state_txt + '</span>' +
                         (s.master_url ? ('<br>Master: ' + s.master_url) : '');

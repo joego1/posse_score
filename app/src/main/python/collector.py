@@ -101,6 +101,20 @@ def _apply_event(tdb, ev, match_id):
     """Apply an already-recorded event to the master match DB."""
     etype = ev.get('type')
     if not match_id:
+        match_id = ev.get('match_id')
+    if not match_id:
+        return
+    if etype == 'walkon':
+        # A slave added a shooter to its roster; provision on the master.
+        alias = ev.get('shooter_alias')
+        if alias:
+            try:
+                tdb.registerShooterInMatch(
+                    match_id, alias, ev.get('full_name'), ev.get('sass_number'),
+                    ev.get('category'), ev.get('email'),
+                    ev.get('posse_number') or 1, ev.get('shooting_order') or 0)
+            except Exception as e:
+                print("walkon apply failed for %s: %s" % (alias, e))
         return
     sh = tdb.get_shooter_by_alias(ev.get('shooter_alias'))
     st = tdb.conn.execute(
@@ -108,19 +122,39 @@ def _apply_event(tdb, ev, match_id):
         (match_id, ev.get('stage_number'))).fetchone()
     if etype == 'mdq':
         if sh:
+            before = None
+            if st:
+                before = tdb.get_shooter_stage_score(
+                    match_id, sh['shooter_id'], st['stage_id'])
             tdb.set_shooter_mdq(
                 match_id, sh['shooter_id'], ev.get('stage_number'),
                 reason=ev.get('reason') or 'remote MDQ',
                 changed_by='slave:' + (ev.get('device_name') or ev.get('device_id') or '?'))
+            # MDQ clears all stage scores and writes a 999/is_sdq sentinel row;
+            # log it so the collector shows MDQ (not SDQ) in the entry log.
+            after = {'raw_time': 999, 'misses': 0, 'penalties': 0,
+                     'bonus': 0, 'is_sdq': True, 'is_dnf': False}
+            tdb.logScoreEntry(ev, before, after, match_id=match_id)
         return
-    if etype in ('score', 'walkon') and sh and st:
+    if etype == 'score' and sh and st:
+        before = tdb.get_shooter_stage_score(match_id, sh['shooter_id'], st['stage_id'])
+        after = {
+            'raw_time': ev.get('raw_time') or 0,
+            'misses': ev.get('misses') or 0,
+            'penalties': ev.get('penalties') or 0,
+            'bonus': ev.get('bonus') or 0,
+            'is_sdq': bool(ev.get('is_sdq')),
+            'is_dnf': bool(ev.get('is_dnf')),
+        }
         tdb.score_stage(
             match_id, sh['shooter_id'], st['stage_id'],
-            ev.get('raw_time') or 0, ev.get('misses') or 0,
-            ev.get('penalties') or 0, ev.get('bonus') or 0,
-            is_sdq=bool(ev.get('is_sdq')), is_dnf=bool(ev.get('is_dnf')),
+            after['raw_time'], after['misses'],
+            after['penalties'], after['bonus'],
+            is_sdq=after['is_sdq'], is_dnf=after['is_dnf'],
             source_device_id=ev.get('device_id'),
             changed_by='slave:' + (ev.get('device_name') or ev.get('device_id') or '?'))
+        # Document exactly what this event did to the score (before -> after).
+        tdb.logScoreEntry(ev, before, after, match_id=match_id)
 
 
 # ----------------------------------------------------------------------
@@ -139,8 +173,20 @@ def collect_ping():
     if request.method == 'OPTIONS':
         return _cors(jsonify({}))
     data = request.get_json(force=True, silent=True) or {}
-    _heartbeat_from(data, request.remote_addr)
-    return _cors(jsonify({'pong': True, 'now': datetime.now().isoformat(timespec='seconds')}))
+    tdb = _heartbeat_from(data, request.remote_addr)
+    resp = {'pong': True, 'now': datetime.now().isoformat(timespec='seconds')}
+    try:
+        match_id = data.get('match_id')
+        if match_id and tdb.conn.execute(
+                "SELECT 1 FROM matches WHERE match_id=?", (match_id,)).fetchone():
+            rev, entries = tdb.getMatchRosterForSync(match_id)
+            resp['match_id'] = match_id
+            resp['roster_rev'] = rev
+            if data.get('roster_rev') != rev:
+                resp['roster'] = {'match_id': match_id, 'rev': rev, 'entries': entries}
+    except Exception as e:
+        print("ping roster build failed: %s" % e)
+    return _cors(jsonify(resp))
 
 
 @collector.route('/collect/heartbeat', methods=['POST', 'OPTIONS'])
@@ -178,6 +224,7 @@ def collector_dashboard():
     return render_template('collector.html',
                            devices=[dict(d) for d in tdb.getDevicesWithComms()],
                            flags=flags,
+                           score_log=tdb.getScoreEntryLog(limit=100),
                            state=state)
 
 

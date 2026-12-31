@@ -81,12 +81,25 @@ def _post_batch(url, batch, timeout=8, match_id=None):
 
 
 def ping_master(db_getter, timeout=5):
-    """POST a heartbeat to the master; returns round-trip ms or None."""
+    """POST a heartbeat to the master; returns round-trip ms or None.
+
+    Also piggybacks the match roster: the master includes it in the response
+    when its revision differs from the one this tablet last saw, and we merge
+    it add-only (new shooters added on the master show up here).
+    """
     db = db_getter()
     master = db.getMasterUrl()
     if not master:
         _set(master_reachable=None, ping_ms=None, last_ping_err='no master_url configured')
         return None
+    match_id = db.getNavState().get('match_id')
+    roster_rev = None
+    try:
+        cached = db.getSetting('roster_rev') or ''
+        if match_id and cached.startswith('%s:' % match_id):
+            roster_rev = cached.split(':', 1)[1]
+    except Exception:
+        roster_rev = None
     t0 = time.time()
     try:
         # Imported here (not module level) so a platform whose Python lacks
@@ -98,14 +111,32 @@ def ping_master(db_getter, timeout=5):
             'device_id': db.getDeviceId(),
             'device_name': db.getDeviceName(),
             'posse': db.getAssignedPosse(),
+            'match_id': match_id,
+            'roster_rev': roster_rev,
         }, timeout=timeout)
         r.raise_for_status()
         ms = int((time.time() - t0) * 1000)
         _set(last_err=None, last_ping_err=None, ping_ms=ms, master_reachable=True)
+        _apply_ping_roster(db, match_id, r)
         return ms
     except Exception as e:
         _set(last_err=str(e), last_ping_err=str(e), ping_ms=None, master_reachable=False)
         return None
+
+
+def _apply_ping_roster(db, match_id, response):
+    """Merge a roster carried in the ping response. Never raises."""
+    try:
+        data = response.json() if callable(getattr(response, 'json', None)) else {}
+        roster = (data or {}).get('roster')
+        if not roster or not match_id:
+            return
+        if roster.get('match_id') != match_id or roster.get('entries') is None:
+            return
+        db.applyRosterDelta(match_id, roster['entries'])
+        db.setSetting('roster_rev', '%s:%s' % (match_id, roster.get('rev')))
+    except Exception:
+        pass
 
 
 def ping_once(db_getter, timeout=5):
@@ -202,6 +233,28 @@ def maybe_enqueue(db, event_type, event):
     except Exception as e:  # never break scoring
         print("maybe_enqueue failed: %s" % e)
         return None
+
+
+def maybe_enqueue_roster(db, match_id, alias, full_name=None, sass_number=None,
+                         category=None, email=None, posse_number=1,
+                         shooting_order=0):
+    """Queue a walk-on roster event so the master auto-adds the shooter.
+
+    No-op unless live_sync_mode == 'slave'.  Ordered in the outbox ahead of
+    any score events entered for this shooter afterwards.
+    """
+    event = {
+        'type': 'walkon',
+        'match_id': match_id,
+        'shooter_alias': alias,
+        'full_name': full_name,
+        'sass_number': sass_number,
+        'category': category,
+        'email': email,
+        'posse_number': posse_number,
+        'shooting_order': shooting_order,
+    }
+    return maybe_enqueue(db, 'walkon', event)
 
 
 # ----------------------------------------------------------------------

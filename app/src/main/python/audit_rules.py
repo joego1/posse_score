@@ -14,12 +14,13 @@ collector assemble ctx from the master DB.
 """
 
 PLAUSIBLE_MAX_TIME = 300.0
+LONG_TIME_REVIEW = 99.0
 
 
 def evaluate(ev, ctx):
     """Evaluate all rules for one event; returns a list of flag dicts."""
     flags = []
-    if ev.get('type') == 'walkon':
+    if ev.get('type') in ('walkon', 'mdq'):
         return flags
     alias = ev.get('shooter_alias')
     stage = ev.get('stage_number')
@@ -52,6 +53,14 @@ def evaluate(ev, ctx):
         elif rt < 0 or rt > ctx.max_plausible_time():
             flags.append(_f('implausible_time', 'error', ev,
                             "%s stage %s: time %s out of range." % (alias, stage, rt)))
+        elif rt is not None and rt > 0:
+            total = (rt + (ev.get('misses') or 0) * 5
+                     + (ev.get('penalties') or 0) * 10
+                     - (ev.get('bonus') or 0))
+            if total > LONG_TIME_REVIEW:
+                flags.append(_f('long_time', 'warn', ev,
+                                "%s stage %s: total %.2f s over %g s — review."
+                                % (alias, stage, total, LONG_TIME_REVIEW)))
 
     # R5: penalties/misses sanity
     if (ev.get('penalties') or 0) > 3:

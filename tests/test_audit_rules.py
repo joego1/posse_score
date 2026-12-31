@@ -85,6 +85,21 @@ def test_sdq_skips_time_rules():
     assert 'zero_time' not in rules and 'implausible_time' not in rules
 
 
+def test_long_total_time_flagged_for_review():
+    base = {'event_id': 'd1:1', 'device_id': 'd1', 'type': 'score',
+            'shooter_alias': 'A', 'stage_number': 1}
+    slow = dict(base, raw_time=90, misses=1, penalties=1)   # total 105
+    flags = audit_rules.evaluate(slow, Ctx(roster={'A'}))
+    assert any(f['rule'] == 'long_time' and f['severity'] == 'warn'
+               for f in flags)
+    ok = dict(base, raw_time=90, misses=1, penalties=0)     # total 95
+    assert not any(f['rule'] == 'long_time'
+                   for f in audit_rules.evaluate(ok, Ctx(roster={'A'})))
+    dq = dict(slow, is_sdq=True, raw_time=0)
+    assert not any(f['rule'] == 'long_time'
+                   for f in audit_rules.evaluate(dq, Ctx(roster={'A'})))
+
+
 def test_penalty_and_miss_sanity():
     ev = {'event_id': 'd1:1', 'device_id': 'd1', 'type': 'score', 'shooter_alias': 'A',
           'stage_number': 1, 'raw_time': 30, 'misses': 25, 'penalties': 5}
