@@ -1,0 +1,65 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flask requests pyserial pyreadline3 pyinstaller
+
+      - name: Build onefile EXE
+        run: |
+          pyinstaller --noconfirm --onefile --clean --name posse_score `
+            --paths app/src/main/python `
+            --add-data "app/src/main/python/templates;templates" `
+            --add-data "app/src/main/python/posse_scoring_schema.sql;." `
+            --hidden-import web_server --hidden-import collector `
+            --hidden-import tablet_sync --hidden-import audit_rules `
+            --hidden-import sync_diag --hidden-import requests `
+            --hidden-import serial.tools.list_ports --hidden-import pyreadline3 `
+            scripts/posse_score_windows.py
+
+      - name: Smoke test EXE
+        run: |
+          New-Item -ItemType Directory -Force -Path smoke | Out-Null
+          Copy-Item dist/posse_score.exe smoke/
+          Push-Location smoke
+          .\posse_score.exe --init
+          .\posse_score.exe --list
+          if (-not (Test-Path posse_scoring.db)) { throw "DB was not created next to exe" }
+          Pop-Location
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: posse_score-windows
+          path: dist/posse_score.exe
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Posse Score ${{ github.ref_name }} (Windows)
+          files: dist/posse_score.exe
+          body: |
+            Windows one-file executable for Posse Score.
+
+            Download `posse_score.exe`, put it in its own folder, and double-click.
+            The database (`posse_scoring.db`) and logs are kept beside the exe.

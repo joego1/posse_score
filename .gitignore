@@ -42,3 +42,10 @@ __pycache__/
 audit_logs/
 posse_scoring.db*
 .flask_secret_key
+
+# PyInstaller output
+build/
+dist/
+*.spec
+__pycache__/
+.pytest_cache/
