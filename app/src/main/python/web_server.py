@@ -2222,10 +2222,17 @@ os.makedirs(SYNC_UPLOAD_DIR, exist_ok=True)
 
 @app.route('/sync')
 def sync_dashboard():
-    """Sync dashboard - master sees status, slave sees upload button"""
+    """Sync dashboard — one role, adapts to solo / master / slave."""
     tdb = get_db()
     role = tdb.getDeviceRole()
-    
+
+    # Migration: older installs predate the per-device live_stream toggle.
+    # A slave whose stored live_sync_mode was 'off' keeps live sync off.
+    if tdb.getSetting('live_stream') is None and role == 'slave':
+        tdb.setSetting('live_stream',
+                       'off' if (tdb.getSetting('live_sync_mode') or 'off') == 'off' else 'on')
+    live_stream = tdb.getSetting('live_stream') or 'on'
+
     # Get list of received slave DBs
     received = []
     if os.path.isdir(SYNC_UPLOAD_DIR):
@@ -2252,7 +2259,8 @@ def sync_dashboard():
                           received=received,
                           posses=posses,
                           live_mode=tdb.getSetting('live_sync_mode') or 'off',
-                          master_url=tdb.getMasterUrl() or '',
+                          live_stream=live_stream,
+                          master_url=_normalize_master_url(tdb.getMasterUrl()) or '',
                           device_id=tdb.getDeviceId(),
                           device_name=tdb.getDeviceName(),
                           device_name_custom=tdb.getSetting('device_name') or '',
@@ -2263,48 +2271,50 @@ def sync_dashboard():
 
 @app.route('/sync/set_role', methods=['POST'])
 def sync_set_role():
-    """Set this device's role"""
+    """Set this device's role, posse, master address, name and stream toggle."""
     tdb = get_db()
-    role = request.form.get('role', 'slave')
+    role = (request.form.get('role') or '').strip().lower()
+    if role not in ('standalone', 'master', 'slave'):
+        role = None
     posse = request.form.get('posse', type=int)
-    tdb.setDeviceRole(role, posse)
+    master_url = request.form.get('master_url') if 'master_url' in request.form else None
+    device_name = request.form.get('device_name') if 'device_name' in request.form else None
+    live_stream = None
+    if 'live_stream_submitted' in request.form:
+        live_stream = 'on' if request.form.get('live_stream') == 'on' else 'off'
+    mode = _apply_sync_settings(tdb, role=role, posse=posse,
+                                master_url=master_url, live_stream=live_stream,
+                                device_name=device_name)
     if posse:
         session['posse'] = posse
-    flash(f'Device set as {role.upper()}' + (f' (Posse {posse})' if posse else ''), 'success')
+    role_now = tdb.getDeviceRole() or 'standalone'
+    flash(f'Device set as {role_now.upper()}' + (f' (Posse {posse})' if posse else ''), 'success')
     return redirect(url_for('sync_dashboard'))
 
 @app.route('/sync/config', methods=['POST'])
 def sync_config():
-    """Set the live-sync mode (off / slave / master), master URL and/or name.
+    """Legacy live-sync settings endpoint (kept for back-compat).
 
-    In 'slave' mode this (re)starts the background push worker.
+    Maps the old live_sync_mode dropdown onto role + live_stream and delegates
+    to _apply_sync_settings, the single writer.
     """
-    import tablet_sync
     tdb = get_db()
     mode = (request.form.get('live_sync_mode') or '').strip().lower()
-    if mode in ('off', 'slave', 'master'):
-        tdb.setSetting('live_sync_mode', mode)
-        tdb.setDeviceRole('slave' if mode == 'slave' else
-                          ('master' if mode == 'master' else 'standalone'))
-    master_url = (request.form.get('master_url') or '').strip().rstrip('/')
-    if master_url:
-        tdb.setMasterUrl(master_url)
-    if 'device_name' in request.form:
-        # Empty clears the explicit name so the role/posse default (m1 / pN)
-        # takes over again.
-        tdb.setDeviceName((request.form.get('device_name') or '').strip())
+    role = None
+    live_stream = None
+    if mode == 'off':
+        live_stream = 'off'
+    elif mode == 'slave':
+        role, live_stream = 'slave', 'on'
+    elif mode == 'master':
+        role, live_stream = 'master', 'on'
+    master_url = request.form.get('master_url') if 'master_url' in request.form else None
+    device_name = request.form.get('device_name') if 'device_name' in request.form else None
+    _apply_sync_settings(tdb, role=role, master_url=master_url,
+                         live_stream=live_stream, device_name=device_name)
     interval_raw = (request.form.get('live_sync_interval') or '').strip()
     if interval_raw:
         tdb.setSetting('live_sync_interval', interval_raw)
-
-    tablet_sync.stop_worker()
-    if (tdb.getSetting('live_sync_mode') or 'off') == 'slave':
-        try:
-            interval = int(tdb.getSetting('live_sync_interval') or 10)
-        except (TypeError, ValueError):
-            interval = 10
-        tablet_sync.start_worker(get_db, interval=interval)
-
     flash('Live-sync settings saved.', 'success')
     return redirect(url_for('sync_dashboard'))
 
@@ -2320,6 +2330,8 @@ def sync_status():
     st = dict(tablet_sync.get_state())
     st.update({
         'mode': tdb.getSetting('live_sync_mode') or 'off',
+        'role': tdb.getDeviceRole(),
+        'live_stream': tdb.getSetting('live_stream') or 'on',
         'master_url': tdb.getMasterUrl(),
         'device_id': tdb.getDeviceId(),
         'device_name': tdb.getDeviceName(),
@@ -2327,6 +2339,56 @@ def sync_status():
         'pending': tdb.countPending(),
     })
     return _cors_json(st)
+
+
+def _normalize_master_url(raw):
+    """Normalize user input (ip, ip:port, URL) to scheme://host:port."""
+    raw = (raw or '').strip().rstrip('/')
+    if not raw:
+        return None
+    if '://' not in raw:
+        raw = 'http://' + raw
+    from urllib.parse import urlparse
+    p = urlparse(raw)
+    if not p.hostname:
+        return None
+    scheme = p.scheme or 'http'
+    try:
+        port = p.port or 5000
+    except ValueError:
+        port = 5000
+    return f"{scheme}://{p.hostname}:{port}"
+
+
+def _apply_sync_settings(db, role=None, posse=None, master_url=None,
+                         live_stream=None, device_name=None):
+    """Single writer for role/posse/master_url/live_stream + derived live_sync_mode."""
+    import tablet_sync
+    if role in ('standalone', 'master', 'slave'):
+        db.setDeviceRole(role, posse)
+    elif posse:
+        db.setDeviceRole(db.getDeviceRole() or 'standalone', posse)
+    if master_url is not None:
+        url = _normalize_master_url(master_url)
+        if url:
+            db.setMasterUrl(url)
+    if live_stream in ('on', 'off'):
+        db.setSetting('live_stream', live_stream)
+    if device_name is not None:
+        db.setDeviceName((device_name or '').strip())
+    role_now = db.getDeviceRole() or 'standalone'
+    stream_on = (db.getSetting('live_stream') or 'on') != 'off'
+    mode = ('slave' if role_now == 'slave' and stream_on else
+            'master' if role_now == 'master' else 'off')
+    db.setSetting('live_sync_mode', mode)
+    tablet_sync.stop_worker()
+    if mode == 'slave':
+        try:
+            interval = int(db.getSetting('live_sync_interval') or 10)
+        except (TypeError, ValueError):
+            interval = 10
+        tablet_sync.start_worker(get_db, interval=interval)
+    return mode
 
 
 def _cors_json(obj):
@@ -2387,7 +2449,7 @@ def diag():
 # live-sync wiring).
 _SEED_STRIP_KEYS = ('live_sync_mode', 'master_url', 'device_id', 'device_name')
 _SEED_PRESERVE_KEYS = ('device_id', 'device_name', 'live_sync_mode', 'master_url',
-                       'live_sync_interval', 'assigned_posse')
+                       'live_sync_interval', 'assigned_posse', 'live_stream')
 
 
 def _sanitize_seed(seed_conn):
@@ -2694,17 +2756,25 @@ def sync_download_seed():
 
 @app.route('/sync/fetch_seed', methods=['POST'])
 def sync_fetch_seed():
-    """Fetch seed database from master tablet over the network"""
+    """Fetch seed database from master tablet over the network.
+
+    Uses posted master_ip/master_port if given, otherwise the saved master_url.
+    """
     master_ip = request.form.get('master_ip', '').strip()
     master_port = request.form.get('master_port', '5000').strip()
     if not master_ip:
-        flash('Please enter the master tablet IP address', 'warning')
-        return redirect(url_for('sync_dashboard'))
+        from urllib.parse import urlparse
+        url = request.form.get('master_url') or get_db().getMasterUrl()
+        p = urlparse(_normalize_master_url(url) or '')
+        master_ip, master_port = p.hostname, p.port or 5000
+        if not master_ip:
+            flash('Enter the master address first', 'warning')
+            return redirect(url_for('sync_dashboard'))
 
     import http.client
     import shutil
     try:
-        conn = http.client.HTTPConnection(master_ip, int(master_port), timeout=15)
+        conn = http.client.HTTPConnection(master_ip, int(master_port or 5000), timeout=15)
         conn.request('GET', '/sync/download_seed')
         resp = conn.getresponse()
         if resp.status != 200:
@@ -2844,11 +2914,8 @@ def sync_load_seed():
 
 @app.route('/sync/send_to_master')
 def sync_send_to_master():
-    """Show page for slave to send its DB to the master"""
-    tdb = get_db()
-    role = tdb.getDeviceRole()
-    
-    return render_template('sync_send.html', role=role, state=state)
+    """Retired standalone send page — the slave controls live on /sync now."""
+    return redirect(url_for('sync_dashboard'))
 
 @app.route('/sync/get_db')
 def sync_get_db():
@@ -2877,6 +2944,49 @@ def sync_get_db():
     resp = send_file(tmp_path, as_attachment=True, download_name=download_name)
     resp.headers['X-Score-Count'] = str(score_count)
     return resp
+
+
+@app.route('/sync/send_now', methods=['POST'])
+def sync_send_now():
+    """Push this device's scored DB to the saved master_url (manual fallback)."""
+    import sqlite3
+    tdb = get_db()
+    master_url = tdb.getMasterUrl()
+    if not master_url:
+        flash('Set the master address first.', 'warning')
+        return redirect(url_for('sync_dashboard'))
+    try:
+        import requests
+    except ImportError:
+        flash('Cannot send scores: requests library is unavailable.', 'error')
+        return redirect(url_for('sync_dashboard'))
+    tmp_path = os.path.abspath(tdb.db_path) + '.send_tmp'
+    try:
+        dst = sqlite3.connect(tmp_path)
+        tdb.conn.backup(dst)
+        dst.close()
+        with open(tmp_path, 'rb') as f:
+            r = requests.post(master_url + '/sync/upload',
+                              files={'db_file': ('posse_scores.db', f)},
+                              headers={'X-Requested-With': 'XMLHttpRequest'},
+                              timeout=30)
+        try:
+            data = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
+        except ValueError:
+            data = {}
+        if r.ok and data.get('ok'):
+            flash(f"Scores sent to master ({data.get('size_kb', '?')} KB).", 'success')
+        else:
+            flash(f"Master rejected upload: HTTP {r.status_code} {data.get('error', '')}", 'error')
+    except Exception as e:
+        flash(f'Could not send scores: {e}', 'error')
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+    return redirect(url_for('sync_dashboard'))
 
 
 # ======================================================================

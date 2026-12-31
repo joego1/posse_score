@@ -22,7 +22,6 @@ def _client(db, monkeypatch):
 # GET pages that render without any session/navigation prerequisites.
 GET_PAGES = [
     '/sync',
-    '/sync/send_to_master',
     '/diag',
     '/qrcode_page',
     '/sync/status',
@@ -41,17 +40,49 @@ def test_sync_get_pages_render(seeded_db, monkeypatch):
         assert r.status_code == 200, f"{path} -> {r.status_code}"
 
 
-def test_send_to_master_page_renders_with_send_ui(seeded_db, monkeypatch):
-    """The route must render the 'send scores to the master' page, not 500."""
+def test_send_to_master_redirects(seeded_db, monkeypatch):
+    """The old standalone send page is retired; the route redirects to /sync."""
     db, _ctx = seeded_db
     db.setDeviceRole('slave')
     c = _client(db, monkeypatch)
     r = c.get('/sync/send_to_master')
-    assert r.status_code == 200
-    html = r.get_data(as_text=True)
-    assert 'Send Scores to Master' in html
-    assert '/sync/upload' in html          # the actual upload call
-    assert '/sync/get_db' in html          # the local DB download call
+    assert r.status_code == 302
+    assert '/sync' in r.headers['Location']
+
+
+def test_slave_sync_page_has_single_master_field(seeded_db, monkeypatch):
+    db, _ctx = seeded_db
+    db.setDeviceRole('slave', 2)
+    c = _client(db, monkeypatch)
+    html = c.get('/sync').get_data(as_text=True)
+    assert html.count('name="master_url"') == 1
+    assert 'id="master_ip"' not in html
+    assert 'localStorage' not in html
+    assert '/sync/fetch_seed' in html
+    assert '/sync/send_now' in html
+    assert '/sync/upload' not in html
+
+
+def test_master_sync_page_has_no_master_ip_input(seeded_db, monkeypatch):
+    db, _ctx = seeded_db
+    db.setDeviceRole('master')
+    c = _client(db, monkeypatch)
+    html = c.get('/sync').get_data(as_text=True)
+    assert 'name="master_url"' not in html
+    assert '/sync/export_seed' in html
+    assert '/sync/upload' in html
+
+
+def test_standalone_sync_page_is_minimal(seeded_db, monkeypatch):
+    db, _ctx = seeded_db
+    db.setDeviceRole('standalone')
+    c = _client(db, monkeypatch)
+    html = c.get('/sync').get_data(as_text=True)
+    assert 'name="master_url"' not in html
+    assert 'name="live_sync_mode"' not in html
+    assert '/sync/fetch_seed' not in html
+    assert 'Show QR Code' not in html
+    assert 'Solo mode' in html
 
 
 def test_sync_page_has_device_name_field(seeded_db, monkeypatch):
