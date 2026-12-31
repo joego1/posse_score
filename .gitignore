@@ -22,12 +22,11 @@ app/src/main/python/posse_scoring.db
 *.jks
 *.keystore
 
-# APK outputs (track only intentional release artifacts)
+# APK outputs / build artifacts are not tracked
 *.apk
-!app-release.apk
 
-# Archived/previous APK builds — not part of source history
-old/
+# Agent planning notes
+.hermes/
 
 # OS / editor noise
 .DS_Store
