@@ -1,0 +1,75 @@
+name: Build Linux binaries
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*', 'Linux']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flask requests pyserial segno pyinstaller
+
+      - name: Build master collector onefile
+        run: pyinstaller --noconfirm --clean posse_score_master_linux.spec
+
+      - name: Build CLI onefile
+        run: pyinstaller --noconfirm --clean posse_score_linux.spec
+
+      - name: Smoke test master collector
+        run: |
+          mkdir -p smoke
+          cp dist/posse_score_master_linux smoke/
+          cd smoke
+          ./posse_score_master_linux --port 5099 --match "Smoke Test" > master.log 2>&1 &
+          MASTER_PID=$!
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5099/display > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:5099/display > /dev/null
+          curl -sf http://127.0.0.1:5099/collector > /dev/null
+          curl -sf http://127.0.0.1:5099/sync > /dev/null
+          curl -sf -X POST http://127.0.0.1:5099/collect/ping \
+            -H 'Content-Type: application/json' -d '{"device_id":"smoke-slave"}' | grep -q '"pong"'
+          test -f posse_scoring.db
+          kill $MASTER_PID
+
+      - name: Smoke test CLI
+        run: |
+          mkdir -p smoke_cli
+          cp dist/posse_score_linux smoke_cli/
+          cd smoke_cli
+          ./posse_score_linux --init
+          ./posse_score_linux --list
+          test -f posse_scoring.db
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: posse_score-linux
+          path: |
+            dist/posse_score_master_linux
+            dist/posse_score_linux
+
+      - name: Attach binaries to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/posse_score_master_linux
+            dist/posse_score_linux

@@ -46,6 +46,5 @@ posse_scoring.db*
 # PyInstaller output
 build/
 dist/
-*.spec
 __pycache__/
 .pytest_cache/
