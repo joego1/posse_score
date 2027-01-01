@@ -37,6 +37,7 @@ jobs:
           cd smoke
           ./posse_score_master_linux --port 5099 --match "Smoke Test" > master.log 2>&1 &
           MASTER_PID=$!
+          trap 'kill $MASTER_PID 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:5099/display > /dev/null && break
             sleep 1
