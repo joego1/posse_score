@@ -152,6 +152,8 @@ def _apply_event(tdb, ev, match_id):
             after['penalties'], after['bonus'],
             is_sdq=after['is_sdq'], is_dnf=after['is_dnf'],
             source_device_id=ev.get('device_id'),
+            source='collector',
+            device_id=ev.get('device_id'),
             changed_by='slave:' + (ev.get('device_name') or ev.get('device_id') or '?'))
         # Document exactly what this event did to the score (before -> after).
         tdb.logScoreEntry(ev, before, after, match_id=match_id)

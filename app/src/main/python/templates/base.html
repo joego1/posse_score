@@ -285,6 +285,9 @@
             <span id="sync-chip" class="btn small" style="display:none; background:#4CAF50;">SYNC</span>
             <a href="{{ url_for('qrcode_page') }}" class="btn small secondary" title="Connect other devices">📱 QR</a>
             <a href="{{ url_for('index') }}" class="btn small secondary">Home</a>
+            <form method="post" action="{{ url_for('logout') }}" style="display:inline;">
+                <button type="submit" class="btn small secondary" title="Lock this device">Lock</button>
+            </form>
         </div>
     </header>
     

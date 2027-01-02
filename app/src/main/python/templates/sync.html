@@ -12,6 +12,14 @@
         Choose how this tablet will be used.
         {% endif %}
     </p>
+    {% if pin_required %}
+    <p style="color: #ffb300; font-size: 0.85em; margin: 6px 0 0;">
+        🔒 Match PIN is set on this database. This device is unlocked.
+        <form method="post" action="{{ url_for('logout') }}" style="display:inline;">
+            <button type="submit" class="btn small secondary">Lock</button>
+        </form>
+    </p>
+    {% endif %}
 </div>
 
 <!-- Role setup: the single place role, posse and device name are chosen -->
@@ -134,10 +142,11 @@
         <a href="{{ url_for('sync_export_seed') }}" class="btn block">Export Seed Database</a>
     </div>
     <div class="card">
-        <h2>📥 Upload Slave DB</h2>
+        <h2>📥 Import Slave DB file</h2>
+        <p style="color: #888; font-size: 0.85em;">No WiFi? Copy the slave's exported .db file into sync_uploads/ (USB/SD).</p>
         <form method="post" action="{{ url_for('sync_upload') }}" enctype="multipart/form-data">
             <input type="file" name="db_file" accept=".db" style="margin: 10px 0;">
-            <button type="submit" class="btn block">Upload Slave DB</button>
+            <button type="submit" class="btn block">Import Slave DB file</button>
         </form>
     </div>
 </details>
@@ -150,6 +159,8 @@
         <input type="hidden" name="live_stream_submitted" value="1">
         <label style="color: #888; font-size: 0.9em;">Master address</label>
         <input type="text" name="master_url" value="{{ master_url }}" placeholder="Master address (e.g. 192.168.1.50)">
+        <label style="display: block; margin-top: 10px; color: #888; font-size: 0.9em;">Master PIN (only if master is PIN-protected)</label>
+        <input type="text" name="master_pin" value="{{ master_pin }}" inputmode="numeric" maxlength="4" placeholder="4 digits (blank if none)">
         <label style="display: block; margin-top: 10px; color: #888; font-size: 0.9em;">
             <input type="checkbox" name="live_stream" value="on"
                    {% if live_stream == 'on' %}checked{% endif %}>
@@ -224,8 +235,11 @@
     <div class="card">
         <h2>💾 Download My Scored DB</h2>
         <a href="{{ url_for('sync_get_db') }}" class="btn block secondary">Download My Scored DB</a>
+        <form method="post" action="{{ url_for('sync_export_db_downloads') }}" style="margin-top: 8px;">
+            <button type="submit" class="btn block secondary">Save Scored DB to Downloads</button>
+        </form>
         <p style="color: #888; font-size: 0.8em; margin-top: 5px;">
-            Send this file to the master via Bluetooth, email, or USB.
+            Send this file to the master via Bluetooth, email, USB, or copy it from Downloads.
         </p>
     </div>
 </details>

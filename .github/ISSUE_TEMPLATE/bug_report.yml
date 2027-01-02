@@ -1,0 +1,81 @@
+name: Bug report
+description: Report a problem with scoring, sync, printing, or the user interface
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Posse Score. Please do not include shooter
+        personal information (emails, phone numbers) in this report.
+  - type: input
+    id: version
+    attributes:
+      label: Posse Score version
+      description: Release name or APK versionName (e.g. 1.0.8 / APK 1.9)
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android APK
+        - Linux binary (master collector)
+        - Linux binary (CLI)
+        - Windows EXE
+        - Running from source
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Sync mode
+      options:
+        - Single tablet (sync off)
+        - Slave tablet
+        - Master collector
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: match-size
+    attributes:
+      label: Match size and device count
+      description: e.g. 8 posses / 12 tablets / 120 shooters
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Score ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Include error messages or screenshots if available.
+    validations:
+      required: true
+  - type: textarea
+    id: audit
+    attributes:
+      label: Audit log / export (scoring disputes)
+      description: Attach the relevant CSV from the audit_logs directory if applicable.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and did not find this problem already reported
+          required: true
+        - label: This report contains no shooter personal information
+          required: true

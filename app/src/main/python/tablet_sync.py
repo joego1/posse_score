@@ -69,13 +69,31 @@ def _events_from_rows(rows):
 # ----------------------------------------------------------------------
 # Transport (monkeypatched in tests)
 # ----------------------------------------------------------------------
-def _post_batch(url, batch, timeout=8, match_id=None):
+def _outgoing_pin(db):
+    """4-digit PIN to present to the master (master_pin overrides seed pin)."""
+    try:
+        for key in ('master_pin', 'match_pin'):
+            v = db.getSetting(key)
+            if isinstance(v, str) and len(v) == 4 and v.isdigit():
+                return v
+    except Exception:
+        pass
+    return None
+
+
+def _pin_headers(pin):
+    return {'X-Match-Pin': pin} if pin else {}
+
+
+def _post_batch(url, batch, timeout=8, match_id=None, pin=None):
     import requests
     body = {'events': batch}
     if match_id is not None:
         body['match_id'] = match_id
-    r = requests.post(url.rstrip('/') + '/collect/events',
-                      json=body, timeout=timeout)
+    kwargs = {'json': body, 'timeout': timeout}
+    if pin:
+        kwargs['headers'] = _pin_headers(pin)
+    r = requests.post(url.rstrip('/') + '/collect/events', **kwargs)
     r.raise_for_status()
     return r.json()
 
@@ -107,13 +125,17 @@ def ping_master(db_getter, timeout=5):
         # time — the APK once shipped without `requests`, which made the idle
         # drain raise ModuleNotFoundError and /sync/retry served a 500.
         import requests
-        r = requests.post(master + '/collect/ping', json={
+        ping_kwargs = {'json': {
             'device_id': db.getDeviceId(),
             'device_name': db.getDeviceName(),
             'posse': db.getAssignedPosse(),
             'match_id': match_id,
             'roster_rev': roster_rev,
-        }, timeout=timeout)
+        }, 'timeout': timeout}
+        pin = _outgoing_pin(db)
+        if pin:
+            ping_kwargs['headers'] = _pin_headers(pin)
+        r = requests.post(master + '/collect/ping', **ping_kwargs)
         r.raise_for_status()
         ms = int((time.time() - t0) * 1000)
         _set(last_err=None, last_ping_err=None, ping_ms=ms, master_reachable=True)
@@ -176,7 +198,15 @@ def drain_once(db_getter, backup_dir=None, timeout=8):
     ids = [e['event_id'] for e in events]
     try:
         match_id = db.getNavState().get('match_id')
-        data = _post_batch(master, events, timeout=timeout, match_id=match_id) or {}
+        pin = _outgoing_pin(db)
+        if pin:
+            data = _post_batch(master, events, timeout=timeout,
+                               match_id=match_id, pin=pin) or {}
+        else:
+            # Preserve the historical call shape (monkeypatched in tests) when
+            # no PIN is configured.
+            data = _post_batch(master, events, timeout=timeout,
+                               match_id=match_id) or {}
         accepted = set(data.get('accepted', ids))
         ok = [i for i in ids if i in accepted]
         db.markDelivered(ok)

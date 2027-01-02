@@ -11,7 +11,9 @@ import shutil
 import json
 import sys
 from datetime import datetime
-from posse_scoring_db import PosseScoringDB
+from posse_scoring_db import PosseScoringDB, sanitizeSeedConnection, isValidMatchPin
+import scoring_rules
+import backup
 
 # Enable tab completion on Windows (cmd module relies on readline, which is
 # not part of the Windows stdlib). pyreadline3 provides a drop-in replacement.
@@ -670,8 +672,8 @@ class PosseScoringShell(cmd.Cmd):
                     print(f"{rank:<3}{alias:<15}{raw_str:>7}{total_str:>7}")
         clean_shooters = []
         for r in results:
-            if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+            if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                    self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                     clean_shooters.append(r['alias'])
         if clean_shooters:
             print("")
@@ -787,7 +789,7 @@ class PosseScoringShell(cmd.Cmd):
                 w_total = max(w_total, len(f"{r['match_total_time']:.2f}"))
                 
                 # Calculate penalty points
-                pts = (r['match_total_misses'] * 5) + (r['match_total_penalties'] * 10)
+                pts = scoring_rules.penaltyPoints(r['match_total_misses'], r['match_total_penalties'])
                 w_penpts = max(w_penpts, len(str(pts)))
                 
                 # Check index width
@@ -858,7 +860,7 @@ class PosseScoringShell(cmd.Cmd):
                         s_total_display = f"\033[91m{s_total:<{w_total}}\033[0m"
                     else:
                         s_total = f"{r['match_total_time']:.2f}"
-                        pts = (r['match_total_misses'] * 5) + (r['match_total_penalties'] * 10)
+                        pts = scoring_rules.penaltyPoints(r['match_total_misses'], r['match_total_penalties'])
                         s_pts = str(pts)
                         s_total_display = f"{s_total:<{w_total}}"
 
@@ -1009,8 +1011,8 @@ class PosseScoringShell(cmd.Cmd):
             # Clean Shooters Report (always show after results)
             clean_shooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                         clean_shooters.append(r['alias'])
             
             if clean_shooters:
@@ -1219,6 +1221,88 @@ class PosseScoringShell(cmd.Cmd):
         
         return edits
                   
+    def do_audit(self, arg):
+        """
+        Show score audit trail: audit [match_id_or_name] [--limit N] [--score ID]
+        Lists score creates/updates with who, when, source, IP, and old -> new.
+        """
+        import shlex
+        try:
+            tokens = shlex.split(arg) if arg else []
+        except ValueError:
+            tokens = arg.split()
+        limit = None
+        score_id = None
+        match_tokens = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ('--limit', '-n') and i + 1 < len(tokens):
+                try:
+                    limit = int(tokens[i + 1])
+                except ValueError:
+                    print("Invalid --limit value")
+                    return
+                i += 2
+                continue
+            if tok in ('--score', '-s') and i + 1 < len(tokens):
+                try:
+                    score_id = int(tokens[i + 1])
+                except ValueError:
+                    print("Invalid --score value")
+                    return
+                i += 2
+                continue
+            match_tokens.append(tok)
+            i += 1
+
+        match_arg = " ".join(match_tokens) if match_tokens else None
+        match_id = self._resolve_match_arg(match_arg) if match_arg else self.current_match_id
+        if not match_id:
+            print("No match selected or found. Use 'audit <match_id_or_name>' or select a match first.")
+            return
+
+        logs = self.db.get_match_audit_logs(match_id, limit=limit, score_id=score_id)
+        if not logs:
+            print("No audit entries for this match.")
+            return
+
+        print(f"\nScore audit log for match {match_id} ({len(logs)} entries)")
+        print("-" * 100)
+        print(f"{'When':<19} {'Shooter':<14} {'Stg':>3} {'Action':<12} {'By':<14} "
+              f"{'Src':<9} {'IP':<15} {'Changes'}")
+        print("-" * 100)
+        for row in logs:
+            changes = []
+            try:
+                new = json.loads(row['new_values']) if row.get('new_values') else None
+                prev = json.loads(row['previous_values']) if row.get('previous_values') else None
+            except (ValueError, TypeError):
+                new, prev = None, None
+
+            if prev is None and new is not None:
+                changes.append("new: raw=%s M%s P%s B%s total=%.2f" % (
+                    new.get('raw_time'), new.get('misses'), new.get('penalties'),
+                    new.get('bonus'), new.get('stage_total') or 0))
+            elif prev is not None and new is not None:
+                key_map = [('raw_time', 'Raw'), ('misses', 'M'), ('penalties', 'P'),
+                           ('bonus', 'B'), ('is_sdq', 'SDQ'), ('is_dnf', 'DNF'),
+                           ('stage_total', 'Total')]
+                for key, label in key_map:
+                    if str(prev.get(key)) != str(new.get(key)):
+                        changes.append(f"{label}: {prev.get(key)}->{new.get(key)}")
+
+            when = str(row.get('changed_at') or '')[:19]
+            alias = str(row.get('alias') or '')[:13]
+            stage = row.get('stage_number') if row.get('stage_number') is not None else ''
+            action = row.get('action') or 'legacy'
+            by = str(row.get('changed_by') or '')[:13]
+            src = str(row.get('source') or '')[:8]
+            ip = str(row.get('source_ip') or '')[:15]
+            print(f"{when:<19} {alias:<14} {str(stage):>3} {action:<12} {by:<14} "
+                  f"{src:<9} {ip:<15} {', '.join(changes)}")
+        print("-" * 100)
+
     def do_p(self, arg):
         """Alias for posse command: p <number>"""
         return self.do_posse(arg)
@@ -1279,9 +1363,15 @@ class PosseScoringShell(cmd.Cmd):
         self._check_posse_stage_complete()
 
         try:
+            previous_stage = self.current_stage
             self.current_stage = int(arg)
             self._update_prompt()
             print(f"Stage set to {self.current_stage}")
+            if self.current_stage != previous_stage:
+                try:
+                    backup.backupOnStageChange(self.db)
+                except Exception:
+                    pass
         except ValueError:
             print("Invalid stage number")
 
@@ -1341,6 +1431,10 @@ class PosseScoringShell(cmd.Cmd):
         self.current_shooter_alias = None
         self._update_prompt()
         print(f"\nAdvanced to Stage {self.current_stage}")
+        try:
+            backup.backupOnStageChange(self.db)
+        except Exception:
+            pass
         
         # Auto-select first unscored shooter in new stage
         if roster:
@@ -2654,15 +2748,20 @@ class PosseScoringShell(cmd.Cmd):
                 self.current_match_id, shooter_id, stage['stage_id'],
                 raw_time, misses, penalties, bonus, is_sdq, is_dnf,
                 changed_by=changed_by,
-                notes=dq_reason if (is_sdq or is_dnf) else None
+                notes=dq_reason if (is_sdq or is_dnf) else None,
+                source='cli'
             )
+            try:
+                backup.maybeAutoBackup(self.db, reason='auto')
+            except Exception:
+                pass
             
-            # Calculate total for display
+            # Calculate total for display (see scoring_rules.py)
             if is_sdq or is_dnf:
                 num_shots = stage.get('num_shots', 24) or 24
-                total = float(num_shots * 5 + 30)
+                total = scoring_rules.dqStageTotal(num_shots)
             else:
-                total = raw_time + (misses * 5) + (penalties * 10) - bonus
+                total = scoring_rules.stageTotal(raw_time, misses, penalties, bonus)
             
             score_display = f"Scored {alias}: {total:.2f} (Raw: {raw_str}, M: {misses}, P: {penalties}, B: {bonus})"
             if is_sdq:
@@ -2974,8 +3073,8 @@ class PosseScoringShell(cmd.Cmd):
             # Clean shooters
             cleanShooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(self.current_match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(self.current_match_id, r['shooter_id'])):
                         cleanShooters.append(r['alias'])
             if cleanShooters:
                 summaryLines.append("")
@@ -3227,8 +3326,8 @@ class PosseScoringShell(cmd.Cmd):
             # Clean Shooters
             clean_shooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                         clean_shooters.append(r['alias'])
             
             if clean_shooters:
@@ -3408,8 +3507,8 @@ class PosseScoringShell(cmd.Cmd):
             # Clean Shooters
             clean_shooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                         clean_shooters.append(r['alias'])
             
             if clean_shooters:
@@ -3789,6 +3888,144 @@ class PosseScoringShell(cmd.Cmd):
         except Exception as e:
             print(f"Error deleting match: {e}")
 
+    # ========== Backup & Restore Commands ==========
+
+    def _backupDir(self):
+        return backup.backupDirFor(self.db.db_path)
+
+    def do_backup(self, arg):
+        """
+        Create a safe online backup: backup [dest_path]
+        With no argument, writes to backups/posse_scoring_manual_<timestamp>.db
+        and rotates old automatic backups (keeps last N, default 10).
+        """
+        dest = arg.strip()
+        try:
+            if dest:
+                path = backup.backupDb(self.db.db_path, dest)
+            else:
+                path = backup.autoBackup(self.db, reason='manual')
+            size_kb = round(os.path.getsize(path) / 1024, 1) if os.path.exists(path) else 0
+            print(f"Backup created: {path} ({size_kb} KB)")
+        except Exception as e:
+            print(f"Error creating backup: {e}")
+
+    def do_list_backups(self, arg):
+        """List available backups: list_backups"""
+        files = backup.listBackups(self._backupDir())
+        if not files:
+            print(f"No backups found in {self._backupDir()}")
+            return
+        print(f"\nBackups in {self._backupDir()} ({len(files)}):")
+        print("-" * 78)
+        for idx, path in enumerate(files, 1):
+            try:
+                mtime = datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M:%S')
+                size_kb = round(os.path.getsize(path) / 1024, 1)
+            except OSError:
+                mtime, size_kb = '?', 0
+            print(f"{idx:>3}  {os.path.basename(path):<44} {mtime}  {size_kb:>8} KB")
+        print("-" * 78)
+        print("Use 'restore <index|file>' to restore a backup.")
+
+    def do_restore(self, arg):
+        """
+        Restore a backup into the live database: restore <index|file> [--yes]
+        Options:
+          --yes    skip the confirmation prompt
+        A safety copy of the current database is made before restoring.
+        """
+        tokens = arg.split()
+        yes = '--yes' in tokens or '-y' in tokens
+        tokens = [t for t in tokens if t not in ('--yes', '-y')]
+        if not tokens:
+            print("Usage: restore <index|file> [--yes]")
+            return
+        target = tokens[0]
+        files = backup.listBackups(self._backupDir())
+        try:
+            idx = int(target)
+            if 1 <= idx <= len(files):
+                backup_path = files[idx - 1]
+            else:
+                print(f"Index {idx} out of range (1-{len(files)}). Run list_backups.")
+                return
+        except ValueError:
+            backup_path = target
+
+        if not os.path.exists(backup_path):
+            print(f"Backup not found: {backup_path}")
+            return
+
+        if not yes:
+            confirm = input(
+                f"Restore {backup_path} into {self.db.db_path}? Current data will be replaced. (y/N) ")
+            if confirm.strip().lower() != 'y':
+                print("Restore cancelled.")
+                return
+
+        try:
+            self.db.close()
+            safety = backup.restoreDb(backup_path, self.db.db_path)
+            self.db.connect()
+            print(f"Restored {self.db.db_path} from {backup_path}")
+            if safety:
+                print(f"Previous database saved to: {safety}")
+            match_count = self.db.conn.execute(
+                "SELECT COUNT(*) FROM matches").fetchone()[0]
+            print(f"Database now contains {match_count} match(es).")
+            if self.current_match_id:
+                if not self.db.get_match(self.current_match_id):
+                    self.current_match_id = None
+                    print("Current match selection cleared (not present in restored DB).")
+        except Exception as e:
+            print(f"Error restoring backup: {e}")
+
+    # ========== Match PIN (auth lite) ==========
+
+    def do_set_pin(self, arg):
+        """
+        Set the match PIN: set_pin <4 digits>
+        Optional 4-digit PIN on the match database. When set, every device
+        serving the web UI prompts for it once (persistent unlock). The PIN
+        travels to slave tablets with the seed. Set it on the master.
+        """
+        pin = arg.strip()
+        if not isValidMatchPin(pin):
+            print("Usage: set_pin <4 digits> (e.g. set_pin 4271)")
+            return
+        self.db.setSetting('match_pin', pin)
+        print(f"Match PIN set to {pin}. Re-export the seed so slave tablets receive it.")
+
+    def do_clear_pin(self, arg):
+        """
+        Clear the match PIN: clear_pin
+        Turns the web PIN gate off for this database. Re-export the seed to
+        remove the PIN from slave tablets.
+        """
+        self.db.setSetting('match_pin', '')
+        print("Match PIN cleared. Web UI is open again. Re-export the seed for slaves.")
+
+    def do_show_pin(self, arg):
+        """
+        Show whether a match PIN is set: show_pin
+        """
+        pin = self.db.getSetting('match_pin')
+        if isValidMatchPin(pin):
+            print(f"Match PIN: {pin}")
+        else:
+            print("Match PIN: not set (web UI is open)")
+
+    def _outgoing_pin(self, override=None):
+        """PIN to present to another device (explicit > master_pin > match_pin)."""
+        if isValidMatchPin(override):
+            return override
+        for key in ('master_pin', 'match_pin'):
+            v = self.db.getSetting(key)
+            if isValidMatchPin(v):
+                return v
+        return None
+
     # ========== Seed & Merge DB Commands ==========
 
     def do_seed(self, arg):
@@ -3819,7 +4056,7 @@ class PosseScoringShell(cmd.Cmd):
         # Clear scores from the seed copy so slaves start fresh
         seed_conn.execute("DELETE FROM stage_scores")
         seed_conn.execute("UPDATE match_shooters SET match_total_time=0, match_total_misses=0, match_total_penalties=0")
-        seed_conn.execute("INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
+        sanitizeSeedConnection(seed_conn)
         seed_conn.commit()
 
         # Verify the seed has data
@@ -3843,6 +4080,62 @@ class PosseScoringShell(cmd.Cmd):
             dest = os.path.join(downloads_dir, os.path.basename(seed_path))
             shutil.copy2(seed_path, dest)
             print(f"  Also saved to: {dest}")
+
+    def do_export_db(self, arg):
+        """
+        Offline/USB export of the scored database: export_db [file]
+        Writes a consistent snapshot (SQLite online backup) to the given file,
+        or to Downloads/ (fallback: current directory) when no path is given.
+        Use on a slave after scoring; carry the file to the master by USB/SD.
+        """
+        import sqlite3
+        dest = arg.strip()
+        if not dest:
+            match = self.db.get_match(self.current_match_id) if self.current_match_id else None
+            safe_name = match['match_name'].replace(' ', '_').replace('/', '-') if match else 'match'
+            posse = self.db.getAssignedPosse()
+            stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            prefix = f"posse{posse}" if posse else "scores"
+            filename = f"{prefix}_{safe_name}_{stamp}.db"
+            downloads = self._get_downloads_dir()
+            dest = os.path.join(downloads or '.', filename)
+        try:
+            dst = sqlite3.connect(dest)
+            self.db.conn.backup(dst)
+            dst.close()
+            size_kb = round(os.path.getsize(dest) / 1024, 1)
+            print(f"Scored DB exported: {dest} ({size_kb} KB)")
+            print("Carry this file to the master and run: import_db <file>")
+        except Exception as e:
+            print(f"Error exporting database: {e}")
+
+    def do_import_db(self, arg):
+        """
+        Offline/USB import of a slave database: import_db <file>
+        Copies the file into sync_uploads/ so list_merge_db / merge_db (or the
+        master web Review & Merge page) can pick it up. No WiFi required.
+        """
+        src = arg.strip()
+        if not src:
+            print("Usage: import_db <path-to-slave.db>")
+            return
+        if not os.path.exists(src):
+            print(f"File not found: {src}")
+            return
+        upload_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sync_uploads')
+        os.makedirs(upload_dir, exist_ok=True)
+        name = os.path.basename(src)
+        if not name.endswith('.db'):
+            name += '.db'
+        dest = os.path.join(upload_dir, name)
+        try:
+            if os.path.abspath(src) != os.path.abspath(dest):
+                shutil.copy2(src, dest)
+            size_kb = round(os.path.getsize(dest) / 1024, 1)
+            print(f"Imported {name} into sync_uploads/ ({size_kb} KB)")
+            print("Run list_merge_db, then merge_db <#> to reconcile it.")
+        except Exception as e:
+            print(f"Error importing database: {e}")
 
     def _list_sync_uploads(self):
         """Return sorted list of .db files in sync_uploads/"""
@@ -3904,10 +4197,10 @@ class PosseScoringShell(cmd.Cmd):
             except ValueError:
                 files.append(a)
 
-        # Backup master before merge
+        # Backup master before merge (WAL-safe online backup API)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = f"{self.db.db_path}.{timestamp}.bak"
-        shutil.copy2(self.db.db_path, backup_path)
+        backup.backupDb(self.db.db_path, backup_path)
         print(f"Backed up master DB to {backup_path}")
 
         total_scores = 0
@@ -3986,11 +4279,16 @@ class PosseScoringShell(cmd.Cmd):
         """
         args = arg.strip().split()
         if not args:
-            print("Usage: fetch_seed <master_ip> [port]")
+            print("Usage: fetch_seed <master_ip> [port] [pin]")
             return
 
         master_ip = args[0]
         port = args[1] if len(args) > 1 else '5000'
+        override_pin = args[2] if len(args) > 2 else None
+        pin = self._outgoing_pin(override_pin)
+        if isValidMatchPin(override_pin):
+            self.db.setSetting('master_pin', override_pin)
+        headers = {'X-Match-Pin': pin} if pin else {}
 
         import http.client
         import shutil
@@ -3999,9 +4297,17 @@ class PosseScoringShell(cmd.Cmd):
         print(f"Connecting to master at {master_ip}:{port}...")
         try:
             conn = http.client.HTTPConnection(master_ip, int(port), timeout=15)
-            conn.request('GET', '/sync/download_seed')
+            if headers:
+                conn.request('GET', '/sync/download_seed', headers=headers)
+            else:
+                conn.request('GET', '/sync/download_seed')
             resp = conn.getresponse()
 
+            if resp.status == 401:
+                conn.close()
+                print("Error: Master requires its 4-digit match PIN.")
+                print("  Retry: fetch_seed <master_ip> [port] <pin>")
+                return
             if resp.status != 200:
                 body = resp.read().decode('utf-8', errors='replace')
                 print(f"Error: Master returned {resp.status}: {body}")
@@ -4082,11 +4388,13 @@ class PosseScoringShell(cmd.Cmd):
         """
         args = arg.strip().split()
         if not args:
-            print("Usage: send_scores <master_ip> [port]")
+            print("Usage: send_scores <master_ip> [port] [pin]")
             return
 
         master_ip = args[0]
         port = args[1] if len(args) > 1 else '5000'
+        override_pin = args[2] if len(args) > 2 else None
+        pin = self._outgoing_pin(override_pin)
 
         import http.client
 
@@ -4109,15 +4417,21 @@ class PosseScoringShell(cmd.Cmd):
             ).encode() + db_data + f'\r\n--{boundary}--\r\n'.encode()
 
             conn = http.client.HTTPConnection(master_ip, int(port), timeout=30)
-            conn.request('POST', '/sync/upload', body=body, headers={
+            upload_headers = {
                 'Content-Type': f'multipart/form-data; boundary={boundary}',
                 'X-Requested-With': 'XMLHttpRequest'
-            })
+            }
+            if pin:
+                upload_headers['X-Match-Pin'] = pin
+            conn.request('POST', '/sync/upload', body=body, headers=upload_headers)
             resp = conn.getresponse()
             resp_body = resp.read().decode('utf-8', errors='replace')
             conn.close()
 
-            if resp.status == 200:
+            if resp.status == 401:
+                print("Error: Master requires its 4-digit match PIN.")
+                print("  Retry: send_scores <master_ip> [port] <pin>")
+            elif resp.status == 200:
                 import json
                 result = json.loads(resp_body)
                 if result.get('ok'):
@@ -4145,11 +4459,13 @@ class PosseScoringShell(cmd.Cmd):
 
         args = arg.strip().split()
         if not args:
-            print("Usage: pull_scores <slave_ip> [port]")
+            print("Usage: pull_scores <slave_ip> [port] [pin]")
             return
 
         slave_ip = args[0]
         port = args[1] if len(args) > 1 else '5000'
+        override_pin = args[2] if len(args) > 2 else None
+        pin = self._outgoing_pin(override_pin)
 
         import http.client
         import shutil
@@ -4157,9 +4473,17 @@ class PosseScoringShell(cmd.Cmd):
         print(f"Downloading scores from slave at {slave_ip}:{port}...")
         try:
             conn = http.client.HTTPConnection(slave_ip, int(port), timeout=15)
-            conn.request('GET', '/sync/get_db')
+            if pin:
+                conn.request('GET', '/sync/get_db', headers={'X-Match-Pin': pin})
+            else:
+                conn.request('GET', '/sync/get_db')
             resp = conn.getresponse()
 
+            if resp.status == 401:
+                conn.close()
+                print("Error: Slave requires its 4-digit match PIN.")
+                print("  Retry: pull_scores <slave_ip> [port] <pin>")
+                return
             if resp.status != 200:
                 body = resp.read().decode('utf-8', errors='replace')
                 print(f"Error: Slave returned {resp.status}: {body}")
@@ -4267,6 +4591,22 @@ class PosseScoringShell(cmd.Cmd):
     def do_sc(self, arg):
         """Alias for score: sc <raw> [misses] [penalties] [bonus]"""
         return self.do_score(arg)
+
+    def do_au(self, arg):
+        """Alias for audit: au [match_id_or_name] [--limit N] [--score ID]"""
+        return self.do_audit(arg)
+
+    def do_bk(self, arg):
+        """Alias for backup: bk [dest_path]"""
+        return self.do_backup(arg)
+
+    def do_rst(self, arg):
+        """Alias for restore: rst <index|file> [--yes]"""
+        return self.do_restore(arg)
+
+    def do_lb(self, arg):
+        """Alias for list_backups: lb"""
+        return self.do_list_backups(arg)
 
     def complete_sc(self, text, line, begidx, endidx):
         """Autocomplete for sc command"""
@@ -4442,11 +4782,18 @@ class PosseScoringShell(cmd.Cmd):
                 ("seed [file]",                  "Export seed DB for slave tablets"),
                 ("merge_db <db1> [db2 ...]",     "Merge slave DB(s) into master"),
                 ("list_merge_db",                "List slave DBs in sync_uploads/"),
+                ("export_db [file]",             "Export scored DB (offline/USB)"),
+                ("import_db <file>",             "Import slave DB into sync_uploads/"),
+            ]),
+            ("MATCH PIN (auth lite)", [
+                ("set_pin <4 digits>", "Set optional 4-digit match PIN"),
+                ("clear_pin",          "Clear match PIN (web UI open)"),
+                ("show_pin",           "Show whether a match PIN is set"),
             ]),
             ("NETWORK SYNC (WiFi)", [
-                ("fetch_seed <ip> [port]",  "Download seed from master (slave)"),
-                ("send_scores <ip> [port]", "Upload scores to master (slave)"),
-                ("pull_scores <ip> [port]", "Download & merge from slave (master)"),
+                ("fetch_seed <ip> [port] [pin]",  "Download seed from master (slave)"),
+                ("send_scores <ip> [port] [pin]", "Upload scores to master (slave)"),
+                ("pull_scores <ip> [port] [pin]", "Download & merge from slave (master)"),
             ]),
             ("LIVE SYNC (multi-tablet)", [
                 ("mode [off|slave|master]", "Show/set this device's sync mode"),
@@ -4494,6 +4841,8 @@ class PosseScoringShell(cmd.Cmd):
             ("RESULTS & EMAIL", [
                 ("results, res [audit|category]", "Show match results"),
                 ("summary, sum",                  "Show match summary"),
+                ("audit, au [match] [--limit N] [--score ID]",
+                    "Show score create/update audit trail"),
                 ("send_results",                  "Email results to all participants"),
                 ("send_results dry",              "Preview email (no send)"),
                 ("send_results test <email>",     "Send to single test address"),
@@ -4530,6 +4879,12 @@ class PosseScoringShell(cmd.Cmd):
                 ("init",       "Initialize database"),
                 ("quit",       "Exit program"),
                 ("help [cmd]", "Show help (detail for cmd)"),
+            ]),
+            ("BACKUP & RESTORE", [
+                ("backup, bk [dest_path]", "Create a safe online DB backup"),
+                ("list_backups, lb",       "List backups in backups/"),
+                ("restore, rst <index|file> [--yes]",
+                    "Restore a backup (makes safety copy first)"),
             ]),
             ("WEB SERVER", [
                 ("start_web [port]",     "Start web scoring interface"),
@@ -4883,8 +5238,8 @@ printing is working!
             # Clean shooters
             clean_shooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                         clean_shooters.append(r['alias'])
             
             # Format and send
@@ -5269,8 +5624,8 @@ printing is working!
         
         clean_shooters = []
         for r in results:
-            if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                if not self.db.shooter_has_dq_or_dnf(match['match_id'], r['shooter_id']):
+            if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                    self.db.shooter_has_dq_or_dnf(match['match_id'], r['shooter_id'])):
                     clean_shooters.append(r['alias'])
         
         if clean_shooters:
@@ -5452,8 +5807,8 @@ printing is working!
 
         clean_shooters = []
         for r in results:
-            if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                if not self.db.shooter_has_dq_or_dnf(match['match_id'], r['shooter_id']):
+            if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                    self.db.shooter_has_dq_or_dnf(match['match_id'], r['shooter_id'])):
                     clean_shooters.append(r['alias'])
 
         if clean_shooters:
@@ -5607,8 +5962,8 @@ printing is working!
             # Clean shooters
             clean_shooters = []
             for r in results:
-                if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-                    if not self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id']):
+                if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                        self.db.shooter_has_dq_or_dnf(match_id, r['shooter_id'])):
                         clean_shooters.append(r['alias'])
             
             if clean_shooters:

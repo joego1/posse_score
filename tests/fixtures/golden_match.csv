@@ -1,0 +1,10 @@
+Shooter,Name,Category,Sass #,S1-R,S1-M,S1-P,S1-B,S2-R,S2-M,S2-P,S2-B,S3-R,S3-M,S3-P,S3-B
+DUSTY,Dusty Rhodes,Wrangler,101,20.00,0,0,0,22.50,0,0,0,19.25,0,0,0
+SLIM,Slim Jim,Duelist,102,21.00,1,0,0,20.00,0,1,0,18.00,0,0,0
+CACTUS,Cactus Jack,Wrangler,103,25.00,2,0,0,23.00,1,0,2,24.00,0,0,0
+MAGGIE,Maggie May,Duelist,104,22.00,0,0,0,21.50,1,0,0,20.00,0,1,0
+BUCK,Buckaroo Bob,Wrangler,105,31.00,1,0,0,19.00,0,1,0,20.00,0,0,0
+WALKON,Walk On,Wrangler,106,,,,,45.00,1,0,0,40.00,0,0,0
+JOSIE,Josie Wales,Duelist,107,26.00,3,0,0,24.00,0,2,0,22.00,0,0,0
+SHARPS,Sharpshooter Sam,Duelist,108,23.00,0,0,0,150.00,0,0,0,21.00,0,0,0
+DROVER,Drover Dan,Wrangler,109,27.00,0,1,0,27.00,0,0,0,999.00,0,0,0

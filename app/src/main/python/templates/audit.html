@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Score Audit Log{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h2>Score Audit Log</h2>
+    <p style="color: #888;">{{ match.match_name if match else '' }} — {{ logs|length }} entries</p>
+    <p style="color: #888; font-size: 0.85em; margin-top: 0;">
+        Every score create and update, oldest first, with who changed it, the
+        device/source, source IP, and old -> new values.
+    </p>
+</div>
+
+<div class="card" style="overflow-x: auto;">
+    {% if logs %}
+    <table style="width: 100%; border-collapse: collapse; font-size: 0.85em;">
+        <thead>
+            <tr>
+                <th style="text-align: left;">When</th>
+                <th style="text-align: left;">Shooter</th>
+                <th>Stage</th>
+                <th>Action</th>
+                <th style="text-align: left;">By</th>
+                <th style="text-align: left;">Source</th>
+                <th style="text-align: left;">IP</th>
+                <th style="text-align: left;">Device</th>
+                <th style="text-align: left;">Changes</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for log in logs %}
+            <tr>
+                <td style="white-space: nowrap;">{{ log.changed_at }}</td>
+                <td>{{ log.alias }}</td>
+                <td style="text-align: center;">{{ log.stage_number }}</td>
+                <td>{{ log.action }}</td>
+                <td>{{ log.changed_by or '' }}</td>
+                <td>{{ log.source or '' }}</td>
+                <td>{{ log.source_ip or '' }}</td>
+                <td>{{ log.device_id or '' }}</td>
+                <td>{{ log.changes }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p style="color: #888;">No score changes recorded yet.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <a href="{{ url_for('manage_match') }}" class="btn secondary">Back to Match</a>
+</div>
+{% endblock %}

@@ -9,13 +9,19 @@ with the command-line interface, sharing the same SQLite database.
 
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, send_file, session
 from werkzeug.utils import secure_filename
-from posse_scoring_db import PosseScoringDB
+from posse_scoring_db import PosseScoringDB, sanitizeSeedConnection, isValidMatchPin
+import scoring_rules
+import backup
 import os
 import sys
 import tempfile
 import threading
 import csv
-from datetime import datetime
+import json
+import hmac
+import hashlib
+import time
+from datetime import datetime, timedelta
 import socket
 import logging
 
@@ -125,6 +131,8 @@ def _get_stable_secret_key():
     return key
 
 app.secret_key = _get_stable_secret_key()
+# Auth-lite: an unlocked device keeps a persistent cookie (prompted once).
+app.permanent_session_lifetime = timedelta(days=365)
 
 # Sync-only mode: when True, only sync/transfer routes are accessible
 _sync_only_mode = False
@@ -151,9 +159,6 @@ def get_db():
             except Exception:
                 pass
         db_local.db = PosseScoringDB()
-        # Enable WAL mode for better concurrent access
-        db_local.db.conn.execute("PRAGMA journal_mode=WAL")
-        db_local.db.conn.execute("PRAGMA busy_timeout=5000")  # Wait up to 5 seconds if locked
         db_local.gen = _db_generation
     return db_local.db
 
@@ -161,6 +166,22 @@ def invalidate_all_db_connections():
     """Force all threads to reconnect to the database on next access"""
     global _db_generation
     _db_generation += 1
+
+
+def _maybeStageBackup(dbObj):
+    """Backup on stage-to-stage transitions when auto_backup_on_stage is on."""
+    try:
+        backup.backupOnStageChange(dbObj)
+    except Exception:
+        pass
+
+
+def _maybeAutoBackup(dbObj, reason='score'):
+    """Throttled automatic backup; never break scoring if backup fails."""
+    try:
+        backup.maybeAutoBackup(dbObj, reason=reason)
+    except Exception:
+        pass
 
 # Create a property-like object that always returns thread-local db
 class ThreadSafeDB:
@@ -211,7 +232,8 @@ class ScoringState:
 state = None  # Will be set per-request
 
 # Routes allowed in sync-only mode
-_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug', '/collect', '/collector', '/display')
+_SYNC_ALLOWED_PREFIXES = ('/sync', '/static', '/debug', '/collect', '/collector',
+                          '/display', '/unlock', '/logout')
 _SYNC_ALLOWED_ENDPOINTS = ('sync_only_index',)
 
 # Live-sync collector blueprint (master ingest + dashboard). Safe to register
@@ -222,6 +244,138 @@ try:
     app.register_blueprint(_collector_mod.collector)
 except Exception as _e:  # pragma: no cover - never block app import
     print(f"collector blueprint registration failed: {_e}")
+
+
+# ----------------------------------------------------------------------
+# Auth lite: optional 4-digit match PIN (set on master, travels via seed)
+# ----------------------------------------------------------------------
+_PIN_EXEMPT_PATHS = ('/unlock', '/logout', '/api/ping', '/qrcode_page')
+_PIN_API_PREFIXES = ('/api/', '/collect/', '/collector', '/sync/')
+_PIN_MAX_ATTEMPTS = 5
+_PIN_WINDOW_SECONDS = 60
+_pin_attempts = {}
+_pin_attempts_lock = threading.Lock()
+
+
+def _getMatchPin():
+    """Return the DB's 4-digit match_pin, or None when no PIN is set."""
+    try:
+        pin = get_db().getSetting('match_pin')
+    except Exception:
+        return None
+    return pin if isValidMatchPin(pin) else None
+
+
+def _pinRequired():
+    return _getMatchPin() is not None
+
+
+def _pinMatches(required, presented):
+    if not required or not presented:
+        return False
+    return hmac.compare_digest(str(presented), str(required))
+
+
+def _pinSig(required):
+    """Bind an unlock session to the current PIN so changing it re-locks."""
+    raw = ('%s:%s' % (required, app.secret_key)).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _sessionUnlocked(required):
+    return bool(session.get('match_unlocked')) and \
+        session.get('match_unlock_sig') == _pinSig(required)
+
+
+def _pinExempt(path):
+    if path.startswith('/static/'):
+        return True
+    if path in _PIN_EXEMPT_PATHS:
+        return True
+    if path == '/display' or path.startswith('/display/shooter/'):
+        return True
+    return False
+
+
+def _outgoingPin(dbObj):
+    """PIN this device presents to another point (master_pin overrides seed pin)."""
+    for key in ('master_pin', 'match_pin'):
+        try:
+            v = dbObj.getSetting(key)
+        except Exception:
+            v = None
+        if isValidMatchPin(v):
+            return v
+    return None
+
+
+def _pinHeaders(pin):
+    return {'X-Match-Pin': pin} if pin else {}
+
+
+def _safeNext(target):
+    if target and target.startswith('/') and not target.startswith('//'):
+        return target
+    return url_for('index')
+
+
+def _pinRateLimited(ip):
+    now = time.time()
+    with _pin_attempts_lock:
+        attempts = [t for t in _pin_attempts.get(ip, []) if now - t < _PIN_WINDOW_SECONDS]
+        _pin_attempts[ip] = attempts
+        return len(attempts) >= _PIN_MAX_ATTEMPTS
+
+
+def _recordPinFailure(ip):
+    now = time.time()
+    with _pin_attempts_lock:
+        attempts = [t for t in _pin_attempts.get(ip, []) if now - t < _PIN_WINDOW_SECONDS]
+        attempts.append(now)
+        _pin_attempts[ip] = attempts
+
+
+def _clearPinFailures(ip):
+    with _pin_attempts_lock:
+        _pin_attempts.pop(ip, None)
+
+
+@app.route('/unlock', methods=['GET', 'POST'])
+def unlock():
+    """Auth-lite PIN prompt (exempt from the gate)."""
+    nxt = request.values.get('next') or ''
+    required = _getMatchPin()
+    if not required:
+        return redirect(_safeNext(nxt))
+    ip = request.remote_addr or 'unknown'
+    error = None
+    status = 200
+    if request.method == 'POST':
+        if _pinRateLimited(ip):
+            error = 'Too many attempts. Wait a minute and try again.'
+            status = 429
+        else:
+            pin = (request.form.get('pin') or '').strip()
+            if _pinMatches(required, pin):
+                session['match_unlocked'] = True
+                session['match_unlock_sig'] = _pinSig(required)
+                session.permanent = True
+                _clearPinFailures(ip)
+                return redirect(_safeNext(nxt))
+            _recordPinFailure(ip)
+            error = 'Incorrect PIN.'
+    return render_template('unlock.html', error=error, next=nxt), status
+
+
+@app.route('/logout', methods=['GET', 'POST'])
+def logout():
+    """Lock this device again (clears the persistent unlock session)."""
+    session.pop('match_unlocked', None)
+    session.pop('match_unlock_sig', None)
+    if _getMatchPin():
+        return redirect(url_for('unlock'))
+    return redirect(url_for('index'))
+
 
 @app.before_request
 def before_request():
@@ -235,6 +389,17 @@ def before_request():
             return _sync_only_page()
         if not any(path.startswith(p) for p in _SYNC_ALLOWED_PREFIXES):
             return _sync_only_page()
+
+    # Auth-lite gate: only active when the match DB has a 4-digit match_pin.
+    if request.method != 'OPTIONS' and not _pinExempt(request.path):
+        required = _getMatchPin()
+        if required and not _sessionUnlocked(required):
+            if not _pinMatches(required, request.headers.get('X-Match-Pin')):
+                is_api = request.path.startswith(_PIN_API_PREFIXES)
+                if request.method == 'GET' and not is_api:
+                    nxt = request.full_path if request.query_string else request.path
+                    return redirect(url_for('unlock', next=nxt))
+                return jsonify({'error': 'PIN required'}), 401
 
     get_session_state()  # Initialize session if needed
     # If device has an assigned posse (slave mode), use it as default
@@ -646,10 +811,13 @@ def scoring():
 @app.route('/set_stage/<int:stage_num>')
 def set_stage(stage_num):
     """Set current stage"""
+    previous_stage = state.current_stage
     session['stage'] = stage_num
     session['shooter_id'] = None
     if _is_local_request():
         get_db().setNavState(stage=stage_num, shooter_id=None, shooter_alias=None)
+    if stage_num != previous_stage:
+        _maybeStageBackup(db)
     return redirect(url_for('scoring'))
 
 @app.route('/set_posse/<int:posse_num>')
@@ -874,16 +1042,20 @@ def score():
         db.score_stage(
             state.current_match_id, shooter_id, stage['stage_id'],
             raw_time, misses, penalties, bonus, is_sdq, is_dnf,
-            changed_by=scorer if existing_score else None
+            changed_by=scorer,
+            source='web',
+            source_ip=request.remote_addr,
+            device_id=request.headers.get('X-Device-Id')
         )
         _live_enqueue('score', state.current_match_id, alias, state.current_stage,
                       raw_time=raw_time, misses=misses, penalties=penalties,
                       bonus=bonus, is_sdq=is_sdq, is_dnf=is_dnf)
+        _maybeAutoBackup(db, 'score')
         
-        total = raw_time + (misses * 5) + (penalties * 10) - bonus
+        total = scoring_rules.stageTotal(raw_time, misses, penalties, bonus)
         if is_sdq or is_dnf:
-            num_shots = stage['num_shots'] if stage.get('num_shots') else 24
-            total = float(num_shots * 5 + 30)
+            num_shots = stage['num_shots'] if stage.get('num_shots') else scoring_rules.DEFAULT_NUM_SHOTS
+            total = scoring_rules.dqStageTotal(num_shots)
         
         # Log to audit file
         match = db.get_match(state.current_match_id)
@@ -965,6 +1137,7 @@ def apply_mdq():
         )
         _live_enqueue('mdq', state.current_match_id, alias, state.current_stage,
                       reason=reason)
+        _maybeAutoBackup(db, 'score')
         
         # Log MDQ to audit file
         match = db.get_match(state.current_match_id)
@@ -994,8 +1167,8 @@ def score_conflict():
     # Compute SDQ/DNF total using formula (num_shots * 5) + 30 for current stage
     stages = db.get_match_stages(state.current_match_id)
     stage = next((s for s in stages if s['stage_number'] == state.current_stage), None)
-    num_shots = (stage['num_shots'] if stage and stage.get('num_shots') else 24)
-    dq_total = float(num_shots * 5 + 30)
+    num_shots = (stage['num_shots'] if stage and stage.get('num_shots') else scoring_rules.DEFAULT_NUM_SHOTS)
+    dq_total = scoring_rules.dqStageTotal(num_shots)
     
     return render_template('score_conflict.html', pending=pending, state=state, dq_total=dq_total)
 
@@ -1020,18 +1193,23 @@ def score_conflict_resolve():
                 state.current_match_id, pending['shooter_id'], stage['stage_id'],
                 pending['raw_time'], pending['misses'], pending['penalties'], 
                 pending['bonus'], pending['is_sdq'], pending['is_dnf'],
-                changed_by=scorer
+                changed_by=scorer,
+                source='web',
+                source_ip=request.remote_addr,
+                device_id=request.headers.get('X-Device-Id')
             )
             _live_enqueue('score', state.current_match_id, pending['alias'],
                           state.current_stage, raw_time=pending['raw_time'],
                           misses=pending['misses'], penalties=pending['penalties'],
                           bonus=pending['bonus'], is_sdq=pending['is_sdq'],
                           is_dnf=pending['is_dnf'])
+            _maybeAutoBackup(db, 'score')
             
-            total = pending['raw_time'] + (pending['misses'] * 5) + (pending['penalties'] * 10) - pending['bonus']
+            total = scoring_rules.stageTotal(pending['raw_time'], pending['misses'],
+                                             pending['penalties'], pending['bonus'])
             if pending['is_sdq'] or pending['is_dnf']:
-                num_shots = stage['num_shots'] if stage.get('num_shots') else 24
-                total = float(num_shots * 5 + 30)
+                num_shots = stage['num_shots'] if stage.get('num_shots') else scoring_rules.DEFAULT_NUM_SHOTS
+                total = scoring_rules.dqStageTotal(num_shots)
             
             # Log overwrite to audit file
             match = db.get_match(state.current_match_id)
@@ -1143,24 +1321,30 @@ def full_results():
     # Find clean shooters (no misses or penalties for entire match)
     clean_shooters = []
     for r in overall_results:
-        if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-            if not tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id']):
+        if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id'])):
                 clean_shooters.append(r['alias'])
     
-    # Get audit log
+    # Get audit log (newest first; uses the shared audit query so columns match)
     audit_log = []
     try:
-        cursor = tdb.conn.execute("""
-            SELECT sal.*, s.alias, st.stage_number
-            FROM score_audit_log sal
-            JOIN shooters s ON sal.shooter_id = s.shooter_id
-            JOIN stages st ON sal.stage_id = st.stage_id
-            WHERE sal.match_id = ?
-            ORDER BY sal.changed_at DESC
-            LIMIT 50
-        """, (state.current_match_id,))
-        audit_log = [dict(row) for row in cursor.fetchall()]
-    except:
+        raw_logs = tdb.get_match_audit_logs(state.current_match_id)
+        for row in reversed(raw_logs):
+            try:
+                prev = json.loads(row['previous_values']) if row.get('previous_values') else None
+                new = json.loads(row['new_values']) if row.get('new_values') else None
+            except (ValueError, TypeError):
+                prev, new = None, None
+            audit_log.append({
+                'changed_at': row.get('changed_at'),
+                'alias': row.get('alias'),
+                'stage_number': row.get('stage_number'),
+                'changed_by': row.get('changed_by'),
+                'old_raw_time': prev.get('raw_time') if prev else None,
+                'new_raw_time': new.get('raw_time') if new else None,
+            })
+        audit_log = audit_log[:50]
+    except Exception:
         pass  # Audit table may not exist in older databases
     
     return render_template('full_results.html',
@@ -1170,6 +1354,44 @@ def full_results():
                          clean_shooters=clean_shooters,
                          audit_log=audit_log,
                          state=state)
+
+@app.route('/audit')
+def audit_view():
+    """Show score audit trail for the current match."""
+    if not state.current_match_id:
+        flash('Please select a match first', 'warning')
+        return redirect(url_for('index'))
+
+    tdb = get_db()
+    match = tdb.get_match(state.current_match_id)
+    raw_logs = tdb.get_match_audit_logs(state.current_match_id)
+    logs = []
+    for row in raw_logs:
+        entry = dict(row)
+        try:
+            prev = json.loads(row['previous_values']) if row.get('previous_values') else None
+            new = json.loads(row['new_values']) if row.get('new_values') else None
+        except (ValueError, TypeError):
+            prev, new = None, None
+
+        changes = []
+        if prev is None and new is not None:
+            changes.append('new: raw=%s M%s P%s B%s total=%.2f' % (
+                new.get('raw_time'), new.get('misses'), new.get('penalties'),
+                new.get('bonus'), new.get('stage_total') or 0))
+        elif prev is not None and new is not None:
+            for key, label in (('raw_time', 'Raw'), ('misses', 'M'),
+                               ('penalties', 'P'), ('bonus', 'B'),
+                               ('is_sdq', 'SDQ'), ('is_dnf', 'DNF'),
+                               ('stage_total', 'Total')):
+                if str(prev.get(key)) != str(new.get(key)):
+                    changes.append('%s: %s -> %s' % (label, prev.get(key), new.get(key)))
+        entry['changes'] = ', '.join(changes)
+        entry['action'] = entry.get('action') or 'legacy'
+        logs.append(entry)
+
+    return render_template('audit.html', match=match, logs=logs, state=state)
+
 
 @app.route('/export')
 def export():
@@ -1316,6 +1538,7 @@ def next_stage():
         session['shooter_id'] = None
         if _is_local_request():
             get_db().setNavState(stage=next_stage_num, shooter_id=None, shooter_alias=None)
+        _maybeStageBackup(db)
         flash(f'Advanced to Stage {next_stage_num}', 'success')
     else:
         flash('Already on final stage', 'info')
@@ -1381,7 +1604,10 @@ def api_score():
             state.current_match_id, shooter['shooter_id'], stage['stage_id'],
             float(raw_time), int(misses), int(penalties), int(bonus),
             is_sdq, is_dnf,
-            changed_by=changedBy if existing else None
+            changed_by=changedBy or scorer,
+            source='web',
+            source_ip=request.remote_addr,
+            device_id=request.headers.get('X-Device-Id')
         )
 
         # Live-sync: queue this score for the master when this tablet is a
@@ -1390,6 +1616,7 @@ def api_score():
                       raw_time=float(raw_time), misses=int(misses),
                       penalties=int(penalties), bonus=int(bonus),
                       is_sdq=is_sdq, is_dnf=is_dnf)
+        _maybeAutoBackup(db, 'score')
 
         # Log to audit file
         match = db.get_match(state.current_match_id)
@@ -1409,10 +1636,10 @@ def api_score():
             scorer=changedBy or scorer
         )
         
-        total = float(raw_time) + (int(misses) * 5) + (int(penalties) * 10) - int(bonus)
+        total = scoring_rules.stageTotal(raw_time, int(misses), int(penalties), int(bonus))
         if is_sdq or is_dnf:
-            num_shots = stage['num_shots'] if stage.get('num_shots') else 24
-            total = float(num_shots * 5 + 30)
+            num_shots = stage['num_shots'] if stage.get('num_shots') else scoring_rules.DEFAULT_NUM_SHOTS
+            total = scoring_rules.dqStageTotal(num_shots)
             
         return jsonify({'success': True, 'total': total, 'alias': shooter_alias})
     except Exception as e:
@@ -1557,8 +1784,8 @@ def send_results():
     
     cleanShooters = []
     for r in results:
-        if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-            if not tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id']):
+        if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id'])):
                 cleanShooters.append(r['alias'])
     if cleanShooters:
         summaryLines.append("")
@@ -1706,8 +1933,8 @@ def print_results(mode='summary'):
     # Find clean shooters
     clean_shooters = []
     for r in results:
-        if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-            if not tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id']):
+        if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id'])):
                 clean_shooters.append(r['alias'])
     
     return render_template('print_results.html',
@@ -1768,8 +1995,8 @@ def bt_print(mode='summary'):
     # Find clean shooters
     clean_shooters = []
     for r in results:
-        if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-            if not tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id']):
+        if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id'])):
                 clean_shooters.append(r['alias'])
     
     # Format ESC/POS data
@@ -1946,8 +2173,8 @@ def share_print_file(mode='summary'):
     # Clean shooters
     clean_shooters = []
     for r in results:
-        if r['match_total_misses'] == 0 and r['match_total_penalties'] == 0:
-            if not tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id']):
+        if scoring_rules.cleanMatch(r['match_total_misses'], r['match_total_penalties'],
+                tdb.shooter_has_dq_or_dnf(state.current_match_id, r['shooter_id'])):
                 clean_shooters.append(r['alias'])
     if clean_shooters:
         lines.append("")
@@ -2261,6 +2488,8 @@ def sync_dashboard():
                           live_mode=tdb.getSetting('live_sync_mode') or 'off',
                           live_stream=live_stream,
                           master_url=_normalize_master_url(tdb.getMasterUrl()) or '',
+                          master_pin=tdb.getSetting('master_pin') or '',
+                          pin_required=_pinRequired(),
                           device_id=tdb.getDeviceId(),
                           device_name=tdb.getDeviceName(),
                           device_name_custom=tdb.getSetting('device_name') or '',
@@ -2279,12 +2508,13 @@ def sync_set_role():
     posse = request.form.get('posse', type=int)
     master_url = request.form.get('master_url') if 'master_url' in request.form else None
     device_name = request.form.get('device_name') if 'device_name' in request.form else None
+    master_pin = request.form.get('master_pin') if 'master_pin' in request.form else None
     live_stream = None
     if 'live_stream_submitted' in request.form:
         live_stream = 'on' if request.form.get('live_stream') == 'on' else 'off'
     mode = _apply_sync_settings(tdb, role=role, posse=posse,
                                 master_url=master_url, live_stream=live_stream,
-                                device_name=device_name)
+                                device_name=device_name, master_pin=master_pin)
     if posse:
         session['posse'] = posse
     role_now = tdb.getDeviceRole() or 'standalone'
@@ -2361,7 +2591,7 @@ def _normalize_master_url(raw):
 
 
 def _apply_sync_settings(db, role=None, posse=None, master_url=None,
-                         live_stream=None, device_name=None):
+                         live_stream=None, device_name=None, master_pin=None):
     """Single writer for role/posse/master_url/live_stream + derived live_sync_mode."""
     import tablet_sync
     if role in ('standalone', 'master', 'slave'):
@@ -2376,6 +2606,12 @@ def _apply_sync_settings(db, role=None, posse=None, master_url=None,
         db.setSetting('live_stream', live_stream)
     if device_name is not None:
         db.setDeviceName((device_name or '').strip())
+    if master_pin is not None:
+        pin = (master_pin or '').strip()
+        if pin == '':
+            db.setSetting('master_pin', '')
+        elif isValidMatchPin(pin):
+            db.setSetting('master_pin', pin)
     role_now = db.getDeviceRole() or 'standalone'
     stream_on = (db.getSetting('live_stream') or 'on') != 'off'
     mode = ('slave' if role_now == 'slave' and stream_on else
@@ -2446,7 +2682,8 @@ def diag():
 
 # Settings a slave must NOT inherit from the master's database when it loads a
 # seed, and that a slave SHOULD keep across a seed reload (its own identity and
-# live-sync wiring).
+# live-sync wiring).  The strip logic lives in posse_scoring_db so the CLI and
+# the web exporter produce identical seeds.
 _SEED_STRIP_KEYS = ('live_sync_mode', 'master_url', 'device_id', 'device_name')
 _SEED_PRESERVE_KEYS = ('device_id', 'device_name', 'live_sync_mode', 'master_url',
                        'live_sync_interval', 'assigned_posse', 'live_stream')
@@ -2455,14 +2692,9 @@ _SEED_PRESERVE_KEYS = ('device_id', 'device_name', 'live_sync_mode', 'master_url
 def _sanitize_seed(seed_conn):
     """Strip master-owned identity/sync settings from a seed copy.
 
-    Without this a slave that loads the seed inherits live_sync_mode='master'
-    and the master's device_id: _live_enqueue() then silently no-ops (scores
-    stay local while the heartbeat still shows sync OK) and every seeded
-    tablet reports the same device_id on the master.
+    Delegates to the shared helper used by the CLI `seed` command.
     """
-    seed_conn.execute("INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
-    for key in _SEED_STRIP_KEYS:
-        seed_conn.execute("DELETE FROM database_metadata WHERE key = ?", (key,))
+    sanitizeSeedConnection(seed_conn)
 
 
 def _capture_preserve_settings(db):
@@ -2541,7 +2773,7 @@ def sync_upload():
         resp = app.make_default_options_response()
         resp.headers['Access-Control-Allow-Origin'] = '*'
         resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Requested-With'
+        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type, X-Requested-With, X-Match-Pin'
         return resp
 
     is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
@@ -2750,6 +2982,7 @@ def sync_download_seed():
 
     resp = send_file(seed_path, as_attachment=True, download_name=seed_filename)
     resp.headers['Access-Control-Allow-Origin'] = '*'
+    resp.headers['Access-Control-Allow-Headers'] = 'X-Match-Pin'
     resp.headers['X-Match-Count'] = str(match_count)
     resp.headers['X-Shooter-Count'] = str(shooter_count)
     return resp
@@ -2771,19 +3004,32 @@ def sync_fetch_seed():
             flash('Enter the master address first', 'warning')
             return redirect(url_for('sync_dashboard'))
 
+    # Optional master PIN supplied on the form; remembered for later sync calls.
+    tdb = get_db()
+    form_pin = (request.form.get('master_pin') or '').strip()
+    if isValidMatchPin(form_pin):
+        tdb.setSetting('master_pin', form_pin)
+    pin = _outgoingPin(tdb)
+
     import http.client
     import shutil
     try:
         conn = http.client.HTTPConnection(master_ip, int(master_port or 5000), timeout=15)
-        conn.request('GET', '/sync/download_seed')
+        if pin:
+            conn.request('GET', '/sync/download_seed', headers=_pinHeaders(pin))
+        else:
+            conn.request('GET', '/sync/download_seed')
         resp = conn.getresponse()
+        if resp.status == 401:
+            flash('Master requires its 4-digit match PIN. Enter it as Master PIN and retry.', 'error')
+            conn.close()
+            return redirect(url_for('sync_dashboard'))
         if resp.status != 200:
             flash(f'Master returned error {resp.status}: {resp.read().decode("utf-8", errors="replace")}', 'error')
             conn.close()
             return redirect(url_for('sync_dashboard'))
 
         # Save the seed to a temp file then replace our database
-        tdb = get_db()
         db_path = os.path.abspath(tdb.db_path)
         tmp_path = db_path + '.seed_tmp'
         with open(tmp_path, 'wb') as out_f:
@@ -2917,6 +3163,34 @@ def sync_send_to_master():
     """Retired standalone send page — the slave controls live on /sync now."""
     return redirect(url_for('sync_dashboard'))
 
+
+@app.route('/sync/export_db_downloads', methods=['POST'])
+def sync_export_db_downloads():
+    """Offline/USB path: save a consistent scored-DB snapshot to Downloads."""
+    import sqlite3
+    tdb = get_db()
+    downloads = _get_downloads_dir()
+    if not downloads:
+        flash('No writable Downloads folder found — use "Download My Scored DB" instead.', 'warning')
+        return redirect(url_for('sync_dashboard'))
+    match = tdb.get_match(state.current_match_id) if state.current_match_id else None
+    safe_name = (match['match_name'].replace(' ', '_').replace('/', '-')
+                 if match else 'match')
+    posse = tdb.getAssignedPosse()
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    prefix = f"posse{posse}" if posse else "scores"
+    filename = f"{prefix}_{safe_name}_{stamp}.db"
+    dest = os.path.join(downloads, filename)
+    try:
+        dst = sqlite3.connect(dest)
+        tdb.conn.backup(dst)
+        dst.close()
+        flash(f'Scored DB saved to Downloads/{filename}', 'success')
+    except Exception as e:
+        flash(f'Could not export scored DB: {e}', 'error')
+    return redirect(url_for('sync_dashboard'))
+
+
 @app.route('/sync/get_db')
 def sync_get_db():
     """Download this device's database file (for manual transfer)"""
@@ -2966,9 +3240,11 @@ def sync_send_now():
         tdb.conn.backup(dst)
         dst.close()
         with open(tmp_path, 'rb') as f:
+            headers = {'X-Requested-With': 'XMLHttpRequest'}
+            headers.update(_pinHeaders(_outgoingPin(tdb)))
             r = requests.post(master_url + '/sync/upload',
                               files={'db_file': ('posse_scores.db', f)},
-                              headers={'X-Requested-With': 'XMLHttpRequest'},
+                              headers=headers,
                               timeout=30)
         try:
             data = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
@@ -3124,6 +3400,12 @@ def start_server_thread(host='0.0.0.0', port=5000):
             from werkzeug.serving import make_server
             server = make_server(host, port, app, threaded=True)
             _server_running = True
+            # Take an initial rotating backup when the web server starts.
+            try:
+                if backup.isAutoBackupEnabled(get_db()):
+                    backup.autoBackup(get_db(), reason='server_start')
+            except Exception as _be:
+                print(f"startup backup failed: {_be}")
             # Kick off the live-sync push worker if configured as a slave.
             try:
                 import tablet_sync

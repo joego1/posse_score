@@ -8,11 +8,68 @@ Compatible with desktop and Android
 import sqlite3
 import csv
 import json
+import functools
+import time
 from datetime import datetime
 from typing import Optional, List, Dict, Tuple
 import os
 import sys
 import hashlib
+import scoring_rules
+
+
+# ----------------------------------------------------------------------
+# Auth-lite match PIN + seed sanitization (shared by web + CLI)
+# ----------------------------------------------------------------------
+# Settings a slave must NOT inherit from the master's database when it loads
+# a seed.  `match_pin` is deliberately NOT stripped: it travels with the
+# seed so slave entry devices gate on the same PIN.
+SEED_STRIP_KEYS = ('live_sync_mode', 'master_url', 'device_id', 'device_name')
+
+
+def isValidMatchPin(value):
+    """True when value is a 4-digit match PIN string."""
+    return isinstance(value, str) and len(value) == 4 and value.isdigit()
+
+
+def sanitizeSeedConnection(seed_conn):
+    """Strip master-owned identity/sync settings from a seed copy.
+
+    Shared by the web seed exporter and the CLI `seed` command so both
+    produce identical seeds: device_role becomes slave, master identity and
+    live-sync wiring are removed, while match_pin + roster/stages are kept.
+    """
+    seed_conn.execute(
+        "INSERT OR REPLACE INTO database_metadata (key, value) VALUES ('device_role', 'slave')")
+    for key in SEED_STRIP_KEYS:
+        seed_conn.execute("DELETE FROM database_metadata WHERE key = ?", (key,))
+
+
+def retryOnLocked(func):
+    """Decorator: retry a DB write method on SQLite 'database is locked'.
+
+    Rolls back the open transaction between attempts and backs off briefly
+    (50ms, 150ms, 400ms) so concurrent posses do not fail scoring.
+    """
+    @functools.wraps(func)
+    def wrapper(self, *args, **kwargs):
+        last = None
+        for delay in (0, 0.05, 0.15, 0.4):
+            if delay:
+                time.sleep(delay)
+            try:
+                return func(self, *args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if 'locked' not in msg and 'busy' not in msg:
+                    raise
+                last = exc
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+        raise last
+    return wrapper
 
 def get_resource_path(filename):
     """Get path to resource file, works for dev and Nuitka onefile"""
@@ -43,10 +100,18 @@ class PosseScoringDB:
         self.connect()
         
     def connect(self):
-        """Connect to database and enable foreign keys"""
-        self.conn = sqlite3.connect(self.db_path)
+        """Connect to database, enable foreign keys and concurrency PRAGMAs.
+
+        WAL allows concurrent readers alongside a writer; busy_timeout waits
+        up to 5s on a locked database instead of failing immediately.
+        """
+        self.conn = sqlite3.connect(self.db_path, timeout=15)
         self.conn.row_factory = sqlite3.Row  # Return rows as dictionaries
         self.conn.execute('PRAGMA foreign_keys = ON')
+        self.conn.execute('PRAGMA busy_timeout = 5000')
+        self.conn.execute('PRAGMA journal_mode = WAL')
+        self.conn.execute('PRAGMA synchronous = NORMAL')
+        self.conn.execute('PRAGMA temp_store = MEMORY')
         self.ensure_schema_updates()
         
     def ensure_schema_updates(self):
@@ -124,6 +189,15 @@ class PosseScoringDB:
                 )
             """)
             self.conn.execute("CREATE INDEX idx_audit_score ON score_audit_log(score_id)")
+
+        # Additive migration: attribution columns on score_audit_log
+        cursor = self.conn.execute("PRAGMA table_info(score_audit_log)")
+        audit_cols = {row['name'] for row in cursor.fetchall()}
+        for col_name, col_type in (('action', 'TEXT'), ('source', 'TEXT'),
+                                   ('source_ip', 'TEXT'), ('device_id', 'TEXT')):
+            if col_name not in audit_cols:
+                self.conn.execute(
+                    "ALTER TABLE score_audit_log ADD COLUMN %s %s" % (col_name, col_type))
 
         # Check for score_entry_log table (collector before/after score log)
         cursor = self.conn.execute(
@@ -544,9 +618,10 @@ class PosseScoringDB:
         self.conn.execute(
             """UPDATE match_shooters 
                SET is_mdq = 1, mdq_stage = ?, mdq_reason = ?, mdq_by = ?,
-                   match_total_time = 999, match_total_misses = 0, match_total_penalties = 0
+                   match_total_time = ?, match_total_misses = 0, match_total_penalties = 0
                WHERE match_id = ? AND shooter_id = ?""",
-            (stage_number, reason, changed_by, match_id, shooter_id)
+            (stage_number, reason, changed_by, scoring_rules.mdqMatchTotal(),
+             match_id, shooter_id)
         )
         
         # Delete all stage scores for this shooter in this match
@@ -930,7 +1005,7 @@ class PosseScoringDB:
 
         # Recompute stage_total for SDQ/DNF scores if num_shots changed
         if num_shots is not None and num_shots != old_num_shots:
-            new_total = float(num_shots * 5 + 30)
+            new_total = scoring_rules.dqStageTotal(num_shots)
             self.conn.execute(
                 """UPDATE stage_scores SET stage_total = ?
                    WHERE stage_id = ? AND (is_sdq = 1 OR is_dnf = 1)""",
@@ -1060,23 +1135,28 @@ class PosseScoringDB:
         )
         self.conn.commit()
 
+    @retryOnLocked
     def score_stage(self, match_id: int, shooter_id: int, stage_id: int,
                    raw_time: float, misses: int = 0, penalties: int = 0,
                    bonus: int = 0, is_sdq: bool = False, is_dnf: bool = False,
                    notes: str = None, changed_by: str = None,
-                   source_device_id: str = None):
+                   source_device_id: str = None,
+                   source: str = None, source_ip: str = None,
+                   device_id: str = None):
         """Score a shooter on a stage"""
-        # Calculate stage total
+        # Calculate stage total (see scoring_rules.py / docs/SCORING.md)
         if is_sdq or is_dnf:
             # Look up num_shots for this stage
             cursor = self.conn.execute(
                 "SELECT num_shots FROM stages WHERE stage_id = ?", (stage_id,)
             )
             row = cursor.fetchone()
-            num_shots = row['num_shots'] if row else 24
-            stage_total = float(num_shots * 5 + 30)
+            num_shots = row['num_shots'] if row else scoring_rules.DEFAULT_NUM_SHOTS
+            stage_total = scoring_rules.stageTotal(
+                0, isSdq=is_sdq, isDnf=is_dnf, numShots=num_shots)
         else:
-            stage_total = raw_time + (misses * 5) + (penalties * 10) - (bonus or 0)
+            stage_total = scoring_rules.stageTotal(
+                raw_time, misses, penalties, bonus, isSdq=is_sdq, isDnf=is_dnf)
             
         # Check for existing score
         existing = self.get_shooter_stage_score(match_id, shooter_id, stage_id)
@@ -1112,9 +1192,11 @@ class PosseScoringDB:
             if prev_vals != new_vals:
                 self.conn.execute(
                     """INSERT INTO score_audit_log 
-                       (score_id, previous_values, new_values, changed_by)
-                       VALUES (?, ?, ?, ?)""",
-                    (score_id, json.dumps(prev_vals), json.dumps(new_vals), changed_by)
+                       (score_id, previous_values, new_values, changed_by,
+                        action, source, source_ip, device_id)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (score_id, json.dumps(prev_vals), json.dumps(new_vals), changed_by,
+                     'score_update', source, source_ip, device_id)
                 )
                 
                 self.conn.execute(
@@ -1128,13 +1210,31 @@ class PosseScoringDB:
                 )
         else:
             # Insert new
-            self.conn.execute(
+            cursor = self.conn.execute(
                 """INSERT INTO stage_scores 
                    (match_id, shooter_id, stage_id, raw_time, misses, penalties, 
                     bonus, is_sdq, is_dnf, stage_total, notes, edit_count, source_device_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                 (match_id, shooter_id, stage_id, raw_time, misses, penalties,
                  bonus, is_sdq, is_dnf, stage_total, notes, source_device_id)
+            )
+            score_id = cursor.lastrowid
+            new_vals = {
+                'raw_time': raw_time,
+                'misses': misses,
+                'penalties': penalties,
+                'bonus': bonus,
+                'is_sdq': is_sdq,
+                'is_dnf': is_dnf,
+                'stage_total': stage_total
+            }
+            self.conn.execute(
+                """INSERT INTO score_audit_log 
+                   (score_id, previous_values, new_values, changed_by,
+                    action, source, source_ip, device_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (score_id, None, json.dumps(new_vals), changed_by,
+                 'score_add', source, source_ip, device_id)
             )
             
         self.conn.commit()
@@ -1173,7 +1273,9 @@ class PosseScoringDB:
         if scored_count == 0:
             query += " ORDER BY posse_number, shooting_order"
         else:
-            query += " ORDER BY match_total_time"
+            # Overall standings: lowest total first; ties break by roster order
+            # (see scoring_rules.overallSortKey and docs/SCORING.md)
+            query += " ORDER BY match_total_time, posse_number, shooting_order"
         
         cursor = self.conn.execute(query, params)
         return [dict(row) for row in cursor.fetchall()]
@@ -1219,13 +1321,18 @@ class PosseScoringDB:
         cursor = self.conn.execute(query, params)
         return [dict(row) for row in cursor.fetchall()]
         
-    def get_match_audit_logs(self, match_id: int) -> List[Dict]:
-        """Get audit logs for a specific match"""
-        cursor = self.conn.execute(
-            """
+    def get_match_audit_logs(self, match_id: int, limit: int = None,
+                             score_id: int = None) -> List[Dict]:
+        """Get audit logs for a specific match (optionally one score / limited)"""
+        query = """
             SELECT 
+                sal.log_id,
                 sal.changed_at,
                 sal.changed_by,
+                sal.action,
+                sal.source,
+                sal.source_ip,
+                sal.device_id,
                 sal.previous_values,
                 sal.new_values,
                 s.alias,
@@ -1236,10 +1343,16 @@ class PosseScoringDB:
             JOIN shooters s ON ss.shooter_id = s.shooter_id
             JOIN stages st ON ss.stage_id = st.stage_id
             WHERE ss.match_id = ?
-            ORDER BY sal.changed_at
-            """,
-            (match_id,)
-        )
+            """
+        params = [match_id]
+        if score_id is not None:
+            query += " AND sal.score_id = ?"
+            params.append(score_id)
+        query += " ORDER BY sal.changed_at, sal.log_id"
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        cursor = self.conn.execute(query, params)
         return [dict(row) for row in cursor.fetchall()]
 
     # =========================================
@@ -1295,7 +1408,7 @@ class PosseScoringDB:
             actual_num_stages = max_stage
             if actual_num_stages > 0:
                 for i in range(1, actual_num_stages + 1):
-                    self.add_stage(match_id, i, f'Stage {i}', 20)
+                    self.add_stage(match_id, i, f'Stage {i}')
                 stages_created = True
                 self.conn.execute(
                     "UPDATE matches SET num_stages = ? WHERE match_id = ?",
@@ -1400,7 +1513,7 @@ class PosseScoringDB:
                         if len(stages_data) >= 6:
                             actual_num_stages = len(stages_data) // 6
                             for i in range(1, actual_num_stages + 1):
-                                self.add_stage(match_id, i, f'Stage {i}', 20)
+                                self.add_stage(match_id, i, f'Stage {i}')
                             stages_created = True
                             self.conn.execute(
                                 "UPDATE matches SET num_stages = ? WHERE match_id = ?",
@@ -1634,7 +1747,8 @@ class PosseScoringDB:
                 shooter_id = shooter_result['shooter_id']
                 
                 # Calculate penalty points
-                pen_pts = (shooter_result['match_total_misses'] * 5) + (shooter_result['match_total_penalties'] * 10)
+                pen_pts = scoring_rules.penaltyPoints(shooter_result['match_total_misses'],
+                                                      shooter_result['match_total_penalties'])
                 
                 row = [
                     shooter_result['alias'],
@@ -1830,6 +1944,7 @@ class PosseScoringDB:
             "SELECT COUNT(*) FROM sync_outbox WHERE delivered_at IS NULL").fetchone()
         return row[0] if row else 0
 
+    @retryOnLocked
     def markDelivered(self, event_ids):
         if not event_ids:
             return
@@ -1839,6 +1954,7 @@ class PosseScoringDB:
             f"WHERE event_id IN ({q})", tuple(event_ids))
         self.conn.commit()
 
+    @retryOnLocked
     def markFailed(self, event_ids, error):
         if not event_ids:
             return
@@ -1851,6 +1967,7 @@ class PosseScoringDB:
     # ==================================================================
     # Live-sync: master ingest (Phase 1/3)
     # ==================================================================
+    @retryOnLocked
     def recordIncomingEvent(self, ev):
         """Store a raw inbound event. Returns True if new, False if duplicate."""
         import json as _json
@@ -1866,7 +1983,7 @@ class PosseScoringDB:
                  ev.get('shooter_alias'), ev.get('stage_number'), _json.dumps(ev)))
             self.conn.commit()
             return True
-        except Exception:
+        except sqlite3.IntegrityError:
             # UNIQUE violation -> already seen
             return False
 
@@ -1962,6 +2079,7 @@ class PosseScoringDB:
             return 'p%d' % posse
         return '?'
 
+    @retryOnLocked
     def logScoreEntry(self, ev, before, after, match_id=None):
         """Record an applied score event with its exact before/after values.
 
@@ -2350,9 +2468,10 @@ class PosseScoringDB:
                     # Conflict - same shooter/stage scored in both
                     if is_sdq or is_dnf:
                         st_row = self.conn.execute("SELECT num_shots FROM stages WHERE stage_id = ?", (stid,)).fetchone()
-                        stage_total = float((st_row['num_shots'] if st_row else 24) * 5 + 30)
+                        num_shots = st_row['num_shots'] if st_row else scoring_rules.DEFAULT_NUM_SHOTS
+                        stage_total = scoring_rules.stageTotal(0, isSdq=is_sdq, isDnf=is_dnf, numShots=num_shots)
                     else:
-                        stage_total = raw_time + misses * 5 + penalties * 10 - (bonus or 0)
+                        stage_total = scoring_rules.stageTotal(raw_time, misses, penalties, bonus or 0)
                     match_vals = (abs(existing['raw_time'] - raw_time) < 0.001 and
                                   existing['misses'] == misses and
                                   existing['penalties'] == penalties and
@@ -2384,13 +2503,14 @@ class PosseScoringDB:
                     # No conflict - insert score
                     if is_sdq or is_dnf:
                         st_row = self.conn.execute("SELECT num_shots FROM stages WHERE stage_id = ?", (stid,)).fetchone()
-                        stage_total = float((st_row['num_shots'] if st_row else 24) * 5 + 30)
+                        num_shots = st_row['num_shots'] if st_row else scoring_rules.DEFAULT_NUM_SHOTS
+                        stage_total = scoring_rules.stageTotal(0, isSdq=is_sdq, isDnf=is_dnf, numShots=num_shots)
                     else:
-                        stage_total = raw_time + misses * 5 + penalties * 10 - (bonus or 0)
+                        stage_total = scoring_rules.stageTotal(raw_time, misses, penalties, bonus or 0)
                     self.score_stage(match_id, sid, stid,
                                     raw_time, misses, penalties, bonus or 0,
                                     is_sdq=is_sdq, is_dnf=is_dnf,
-                                    notes=notes, changed_by="Sync")
+                                    notes=notes, changed_by="Sync", source="sync")
                     report['scores_added'] += 1
 
             # 3. Check slave posse assignments for walk-on match_shooters
