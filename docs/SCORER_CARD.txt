@@ -1,0 +1,42 @@
+POSSE SCORE - SCOREKEEPER CHEAT SHEET
+=====================================
+
+1. OPEN the Posse Score app. If a PIN screen appears, type the 4-digit PIN
+   from the match director and tap UNLOCK (once per tablet).
+
+2. Tap the MATCH NAME. Type your name under YOUR NAME and tap SET.
+   Tap SCORE.
+
+3. Check the top of the screen: tap the correct STAGE and POSSE numbers.
+
+4. Tap the SHOOTER'S NAME in the roster list at the bottom.
+   The name appears in red at the top of the score box.
+
+5. Type the TIME, then tap SCORE & NEXT.
+     - 2532   means 25.32 seconds
+     - 30     means 30 seconds
+     - 9.75   type the decimal for times under 10
+     - M = misses (each +5 sec)
+     - P = penalties (each +10 sec)
+     - B = bonus (seconds subtracted)
+   Leave M, P, B blank if zero.
+
+SPECIAL BUTTONS (with shooter selected):
+   RED    SDQ  = Stage disqualification
+   ORANGE DNF  = Did not finish
+   PURPLE MDQ  = Match disqualification (choose reason, Apply)
+
+"SCORE ALREADY EXISTS" SCREEN:
+   Type your name, then:
+     OVERWRITE WITH NEW SCORE  or  KEEP EXISTING SCORE
+   Ask the RO / match director if not sure.
+
+ORANGE "OFFLINE MODE" BANNER:
+   Keep scoring normally. Scores are saved on this tablet.
+   Tell the match director; do not try to fix it.
+
+DO NOT TOUCH:
+   Manage, Sync (unless told), Reset Database, WiFi, app updates, Lock.
+
+WHEN IN DOUBT: ASK THE MATCH DIRECTOR OR POSSE LEADER.
+Write down shooter name, stage, and what happened if anything goes wrong.

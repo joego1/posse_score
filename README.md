@@ -200,6 +200,8 @@ contribute them back. Contributions are welcome and appreciated — see
 - `CHANGELOG.md` — release history
 - `CONTRIBUTING.md` — how to report issues, propose changes, and run tests
 - `docs/USER_GUIDE.md` — end-to-end match director and scorer workflow
+- `docs/SCORING_QUICK_GUIDE.md` — plain-language guide for scorekeepers
+  (and printable `docs/SCORER_CARD.txt`)
 - `docs/CLI_REFERENCE.md` — every CLI command, alias, and argument
 - `docs/PRINTING.md` — thermal/USB/Bluetooth/CUPS/WiFi printing
 - `docs/LIVE_SYNC.md` — multi-tablet roles, seed loading, collector, display

@@ -71,6 +71,9 @@ pages.
 
 ## 3. Scoring at the line
 
+> Scorekeepers who only enter scores: give them **`docs/SCORING_QUICK_GUIDE.md`**
+> (plain-language step-by-step) or the printable **`docs/SCORER_CARD.txt`**.
+
 ### Web / tablet scoring
 
 1. Open the app (or `http://<device-ip>:5000` from another device on the same
