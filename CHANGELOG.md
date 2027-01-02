@@ -7,6 +7,23 @@ Version numbers follow the application release. `versionName` in
 versionName "1.0.9"), and `versionCode` increases by 1 per APK. Archived APK
 files include both: `posse_score-<versionName>-v<versionCode>.apk`.
 
+## [1.0.10] - 2026-01-02 (APK 1.0.10 / versionCode 12)
+
+### Added
+- Plain-language Scorekeeper Quick Guide (`docs/SCORING_QUICK_GUIDE.md`) and
+  printable one-page `docs/SCORER_CARD.txt`
+- Gmail App Password email setup guide (`docs/EMAIL_SETUP.md`) covering
+  2-Step Verification, App Passwords, why the normal Gmail password fails,
+  test commands, error fixes, and the Gmail-only SMTP limitation
+
+### Changed
+- Web Email Results page now explains the Gmail App Password requirement with
+  setup steps and clearer field labels
+- SMTP authentication failures now show a specific hint to use a 16-character
+  Google App Password instead of the normal Gmail password (web + CLI)
+- README, USER_GUIDE, TROUBLESHOOTING, and CLI_REFERENCE link the new guides
+  and explain email setup
+
 ## [1.0.9] - 2026-01-02 (APK 1.0.9 / versionCode 11)
 
 ### Added
