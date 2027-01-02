@@ -108,10 +108,10 @@ See `docs/LIVE_SYNC.md`.
 | `results [audit\|category]` (`res`) | Show results (audit shows DQs and score changes) |
 | `summary` (`sum`) | Match summary |
 | `audit [match] [--limit N] [--score ID]` (`au`) | Score create/update audit trail with who/source/IP/old->new |
-| `send_results` | Email results to all participants |
+| `send_results` | Email results to all participants (needs Gmail App Password; see `docs/EMAIL_SETUP.md`) |
 | `send_results dry` | Preview email without sending |
 | `send_results test <email>` | Send to one test address |
-| `set_email <user> <password>` | Set email credentials for the session |
+| `set_email <user> <app_password>` | Save Gmail address + 16-char **App Password** (not regular Gmail password) |
 
 ## Shadow registry
 

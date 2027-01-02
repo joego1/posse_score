@@ -317,6 +317,10 @@ def send_results_emails(match_id=None, dry_run=False):
             for alias, email, error in failed:
                 print(f"  {alias} <{email}>: {error}")
         
+    except smtplib.SMTPAuthenticationError as e:
+        print("Gmail rejected the login. Use a 16-character Google App Password,")
+        print("not your normal Gmail password (see docs/EMAIL_SETUP.md).")
+        print(f"Details: {e}")
     except Exception as e:
         print(f"SMTP Error: {e}")
         db.close()

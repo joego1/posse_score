@@ -127,9 +127,15 @@ categories, clean match) are specified in `docs/SCORING.md` and validated in
 Printing: see `docs/PRINTING.md` (USB thermal, Bluetooth, CUPS, WiFi; web
 print pages create a print file you can download/share).
 
-Email results: `set_email <user> <password-or-app-password>` then
-`send_results` (`send_results dry` preview, `send_results test <email>` test);
-web **Send Results** page.
+Email results: see **`docs/EMAIL_SETUP.md`**. You need a Gmail **App
+Password** (16-character key), not your normal Gmail password: enable 2-Step
+Verification at <https://myaccount.google.com/security>, create the App
+Password at <https://myaccount.google.com/apppasswords>, then
+`set_email myname@gmail.com <16-char-app-password>` (or enter it on the web
+Email Results page). Test with `send_results test <email>` or
+`send_results dry`; web **Send Results** page sends to all recipients. The
+password is saved in DB settings and is plaintext — use a dedicated App
+Password and revoke it when done.
 
 ## 5. Audit trail
 

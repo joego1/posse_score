@@ -9,25 +9,39 @@
 </div>
 
 <div class="card">
-    <h2>Email Setup</h2>
+    <h2>Email Setup (Gmail App Password)</h2>
     {% if email_configured %}
     <p style="color: #4CAF50;">✅ Email configured: {{ email_user }}</p>
     <p style="color: #888; font-size: 0.9em;">To change, enter new credentials below.</p>
     {% else %}
     <p style="color: #f44;">⚠ Email credentials not configured.</p>
-    <p style="color: #888; font-size: 0.9em;">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" style="color: #64B5F6;">App Password</a> (not your regular password).</p>
     {% endif %}
+    <p style="color: #ffb300; font-size: 0.9em; margin-bottom: 4px;">
+        <strong>Important:</strong> Gmail does <strong>not</strong> accept your normal
+        Gmail password for sending. You need a 16-character <strong>App Password</strong>
+        (a special "key") from Google.
+    </p>
+    <ol style="color: #aaa; font-size: 0.85em; margin: 0 0 10px; padding-left: 20px;">
+        <li>Turn on <strong>2-Step Verification</strong> for the Gmail account:
+            <a href="https://myaccount.google.com/security" target="_blank" style="color: #64B5F6;">myaccount.google.com/security</a></li>
+        <li>Create an App Password: <a href="https://myaccount.google.com/apppasswords" target="_blank" style="color: #64B5F6;">myaccount.google.com/apppasswords</a>
+            (name it "Posse Score", copy the 16-character password).</li>
+        <li>Paste it below in <strong>App Password</strong> — spaces are fine — and tap Save.</li>
+    </ol>
+    <p style="color: #888; font-size: 0.85em;">Full instructions and error fixes:
+        <code>docs/EMAIL_SETUP.md</code>. You can test with
+        <code>send_results test you@example.com</code> in the CLI.</p>
     <form method="POST" action="{{ url_for('set_email_config') }}" style="margin-top: 10px;">
         <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: end;">
             <div>
-                <label style="display: block; color: #888; font-size: 0.85em;">Email Address</label>
+                <label style="display: block; color: #888; font-size: 0.85em;">Email Address (Gmail)</label>
                 <input type="email" name="email_user" value="{{ email_user }}" placeholder="your_email@gmail.com"
                        style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 250px;">
             </div>
             <div>
-                <label style="display: block; color: #888; font-size: 0.85em;">App Password</label>
-                <input type="password" name="email_password" placeholder="App password"
-                       style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 200px;">
+                <label style="display: block; color: #888; font-size: 0.85em;">App Password (16-character key)</label>
+                <input type="password" name="email_password" placeholder="App password, not Gmail password"
+                       style="padding: 8px; background: #1a1a2e; color: #fff; border: 1px solid #333; border-radius: 4px; width: 230px;">
             </div>
             <button type="submit" class="btn secondary">Save</button>
         </div>

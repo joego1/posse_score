@@ -204,6 +204,7 @@ contribute them back. Contributions are welcome and appreciated — see
   (and printable `docs/SCORER_CARD.txt`)
 - `docs/CLI_REFERENCE.md` — every CLI command, alias, and argument
 - `docs/PRINTING.md` — thermal/USB/Bluetooth/CUPS/WiFi printing
+- `docs/EMAIL_SETUP.md` — Gmail App Password setup for emailing results
 - `docs/LIVE_SYNC.md` — multi-tablet roles, seed loading, collector, display
 - `docs/ARCHITECTURE.md` — module map, data model, sync flow, packaging
 - `docs/TROUBLESHOOTING.md` — common problems and FAQ

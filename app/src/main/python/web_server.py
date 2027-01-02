@@ -1894,6 +1894,11 @@ def send_results():
         else:
             flash(f'Successfully sent results to {sentCount} recipient(s)', 'success')
         
+    except smtplib.SMTPAuthenticationError as e:
+        flash('Gmail rejected the login. You must use a 16-character Google App '
+              'Password (not your normal Gmail password). Turn on 2-Step '
+              'Verification, create one at myaccount.google.com/apppasswords, '
+              'then save it here again. See docs/EMAIL_SETUP.md. (%s)' % e, 'error')
     except Exception as e:
         flash(f'Email error: {e}', 'error')
     

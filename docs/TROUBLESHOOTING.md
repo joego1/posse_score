@@ -81,10 +81,24 @@ and using the web print file/share flow on Android.
 
 ## Email results
 
-- `send_results` needs credentials: `set_email <user> <app-password>` (Gmail
-  requires an app password; the password is stored in the DB settings like
-  other local settings). Test first with `send_results test <email>` or
-  `send_results dry`.
+See **`docs/EMAIL_SETUP.md`** for complete Gmail App Password setup with
+step-by-step instructions and error fixes.
+
+- You **cannot** send with your normal Gmail password. Google requires a
+  16-character **App Password** (a special "key"): turn on 2-Step Verification
+  at <https://myaccount.google.com/security>, then create one at
+  <https://myaccount.google.com/apppasswords>.
+- Enter it in the web Email Results page (Email Address + App Password → Save)
+  or CLI `set_email <gmail-address> <16-char-app-password>`.
+- The App Password is stored in the DB settings (`email_password`, plaintext)
+  and as an env var for the session; revoke it on Google's App Passwords page
+  after the match if desired.
+- Test first: `send_results test <email>` or `send_results dry`.
+- Common errors: `535 5.7.8 Username and Password not accepted` = used the
+  normal password or mistyped the App Password; timeout = network blocks
+  port 587; `No participants have email addresses` = add emails on the roster
+  or shadow registry. Sender must be Gmail (SMTP is hard-wired to
+  `smtp.gmail.com:587`).
 
 ## Getting help / reporting bugs
 
